@@ -34,7 +34,7 @@ Token spend in this workflow is dominated by the hub sessions in this workspace,
 | **Copy, don't retype** | Contract tables in a prompt are extracted mechanically from the cascaded spec (`sed -n`/`awk` into the prompt file), never re-authored by the model. |
 | **Never read the changelog** | `scripts/changelog.sh add "<entry>"` prepends the entry. `CHANGELOG.md` is not opened in a session. |
 | **Never read the metrics** | `METRICS.md` and `metrics/ledger.jsonl` are written and read by `scripts/metrics.sh` (`report` to look, `render` to regenerate). Neither is opened in a session — a board that costs context every session would defeat this budget. Its own numbers are the argument: hub sessions are the larger half of the usage. Dollar figures on the board are API-list value (tokens × list prices), a unit for comparing models — not what is paid, since the plan is flat-fee. A hub session's value is derived from its Claude Code transcript **plus the subagent transcripts forked from it** (the `hub-ops` fork of Steps 3/4, `Explore` agents, spec-writers), and `report`/`render` first sync every transcript on disk into the ledger, so a session whose end-of-session hook never fired is still counted. Hub-session dollars are re-derived from the stored tokens on every read, so a price row added later (`scripts/metrics.sh price`) re-prices every earlier session of that model; a new model is flagged at session start (`prices --hook`) and priced at close-out at the latest. |
-| **Search scope** | Exclude `archive/`, `bootstrap/`, `Features/Implemented/`, `Features/Staled/` and `Prompts/Implemented/` from repo-wide greps unless the task is explicitly about history. |
+| **Search scope** | Exclude `archive/`, `bootstrap/`, `Features/Implemented/` and `Features/Staled/` from repo-wide greps unless the task is explicitly about history. |
 
 ---
 
@@ -215,7 +215,7 @@ After the implementation is verified, do all of the following **in a single pass
 > - Never paste a running history block into the overview or a service spec. If you catch one accumulating, fold the entries back into `CHANGELOG.md` and delete the block.
 
 ### 4e. Archive the feature design file
-- Move `Features/FEATURE-{name}.md` (or `BUG-{name}.md`) to `Features/Implemented/`. Its *contracts* now live in the service spec, but its *design rationale* (the "why", confirmed/open decisions, alternatives considered) is not captured anywhere else and is worth keeping.
+- Move `Features/FEATURE-{name}.md` (or `BUG-{name}.md`) into its archive folder `Features/Implemented/{NNN}-{name}/` — `{NNN}` is the feature's `STATUS.md` number zero-padded to three digits (`#7` → `007`). One folder per closed feature holds the feature file and all its prompts, so the newest close-outs sort last. Its *contracts* now live in the service spec, but its *design rationale* (the "why", confirmed/open decisions, alternatives considered) is not captured anywhere else and is worth keeping.
 - Add this banner to the top of the archived file so it is never mistaken for a live document:
   ```markdown
   > **ARCHIVED — historical design record. NOT a source of truth.**
@@ -224,7 +224,7 @@ After the implementation is verified, do all of the following **in a single pass
   ```
 
 ### 4f. Archive the implementation prompt(s)
-- Confirm each prompt's dispatch-header `Status:` is `Verified` and its run report has a **Merged** entry, then move each `Prompts/PROMPT-{service}-{feature}.md` to `Prompts/Implemented/`. Keep the run report — it is the implementation trace.
+- Confirm each prompt's dispatch-header `Status:` is `Verified` and its run report has a **Merged** entry, then move each `Prompts/PROMPT-{service}-{feature}.md` into the same `Features/Implemented/{NNN}-{name}/` folder, file name unchanged. Keep the run report — it is the implementation trace.
 
 ### 4g. Sync repo instruction files if conventions changed
 - If the feature changed any shared convention (naming rules, module layout, storage patterns, env conventions), update `CONVENTIONS.md` and the affected canonical repo instruction file(s) in `repo-instructions/`, then copy the updated file into the service repo. The hub copies are canonical; the per-repo instruction files must never drift from them.
@@ -246,11 +246,10 @@ After the implementation is verified, do all of the following **in a single pass
 | Service spec | `NN-{service}.md` (+ `NN-{service}/` when split) | `02-api.md`, `02-api/orders.md` |
 | Fact sheet | `bootstrap/facts/{service}.md` | `bootstrap/facts/api.md` |
 | Feature design file | `Features/FEATURE-{kebab-name}.md` | `Features/FEATURE-in-app-notifications.md` |
-| Archived feature design file | `Features/Implemented/FEATURE-{kebab-name}.md` | — |
+| Archived feature design file | `Features/Implemented/{NNN}-{kebab-name}/FEATURE-{kebab-name}.md` (`{NNN}` = `STATUS.md` number, zero-padded) | `Features/Implemented/012-in-app-notifications/` |
 | Staled feature design file | `Features/Staled/FEATURE-{kebab-name}.md` | — |
 | Implementation prompt | `Prompts/PROMPT-{service}-{feature}.md` | `Prompts/PROMPT-api-notifications.md` |
-| Archived implementation prompt | `Prompts/Implemented/PROMPT-{service}-{feature}.md` | — |
-| Bug design file | `Features/BUG-{kebab-name}.md` (archived and staled like a feature file) | `Features/BUG-story-slug-collision.md` |
+| Archived implementation prompt | `Features/Implemented/{NNN}-{feature}/PROMPT-{service}-{feature}.md` (beside its feature file) | — || Bug design file | `Features/BUG-{kebab-name}.md` (archived and staled like a feature file) | `Features/BUG-story-slug-collision.md` |
 | Program design file | `Features/PROGRAM-{kebab-name}.md` (archived and staled like a feature file; never cascaded) | `Features/PROGRAM-theming.md` |
 | Feature branch | `feature/{kebab-name}` (unique per prompt) | `feature/notifications` |
 | Bug-fix branch | `fix/{kebab-name}` (unique per prompt) | `fix/story-slug-collision` |
@@ -283,7 +282,7 @@ A **program** is a body of work too large for one feature file: several features
 - **Polish before deriving.** The program's **Open decisions** list must be empty and its status **Polished** before the first feature is derived. Polishing is a conversation with the product owner about the pages and the journeys; it is the cheapest point to change the design.
 - **Deriving a feature.** The feature file carries `**Program:** PROGRAM-{name}` under its header, takes its contracts from the program's architecture decisions, and is **re-validated against the current specs when written** — the program may be months old and the specs have moved. A feature may deviate from the program only by updating the program first (one line in the decision it changes).
 - **Session and tier.** Writing or polishing a program is its own session on the Advanced tier, like feature design. It reads `WORKFLOW.md`, `CONVENTIONS.md`, `STATUS.md` and the index + `00-core.md` + relevant module file(s) of each spec it touches, and delegates any repo reading to an `Explore` subagent.
-- **Lifecycle.** The program's **Features derived** line is updated when each feature file is created and when it closes (Step 4 checks it when the feature file carries a `Program:` line). When the last derived feature closes, the program moves to `Features/Implemented/`. A program is staled or revived exactly like a feature file.
+- **Lifecycle.** The program's **Features derived** line is updated when each feature file is created and when it closes (Step 4 checks it when the feature file carries a `Program:` line). When the last derived feature closes, the program moves to the top level of `Features/Implemented/` (a program has no number, so it gets no folder). A program is staled or revived exactly like a feature file.
 
 ---
 

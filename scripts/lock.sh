@@ -79,7 +79,7 @@ fetch_quiet() { has_origin && [ -n "$(branch)" ] && g fetch --quiet origin "$(br
 #   check <stale-days> [origin-file]       conflicts (held/held: exit 1), overlaps, stale and orphan lines
 #   list                                   aligned board
 board() { hub_python - "$LOCKS" "$HUB_DIR" "$@" <<'PY'
-import io, os, re, sys
+import glob, io, os, re, sys
 from datetime import date
 sys.stdout.reconfigure(newline='\n')   # the shell parses this output: no \r\n from a Windows Python
 LOCKS, HUB, op, args = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4:]
@@ -193,8 +193,10 @@ elif op == 'check':
     for r in rows:
         try: age = (today - date.fromisoformat(r['since'])).days
         except ValueError: age = -1
+        # Implemented/ holds one {NNN}-{name}/ folder per closed feature, so search it recursively.
         gone = [d for d in ('Implemented', 'Staled')
-                if any(os.path.exists(os.path.join(HUB, 'Features', d, '%s-%s.md' % (p, r['feature'])))
+                if any(glob.glob(os.path.join(HUB, 'Features', d, '**', '%s-%s.md' % (p, r['feature'])),
+                                 recursive=True)
                        for p in ('FEATURE', 'BUG'))]
         if gone:
             print('ORPHAN: `%s` is in Features/%s/ but still %s %s — release it: scripts/lock.sh release %s'

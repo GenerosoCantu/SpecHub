@@ -104,7 +104,8 @@ scripts/metrics.sh prices          # exit 1 + list when a model the ledger used 
 
 ## 7. Archive the feature file
 
-- Move `Features/FEATURE-{name}.md` (or `BUG-{name}.md`) → `Features/Implemented/`, adding this banner at the top:
+- Create the feature's archive folder `Features/Implemented/{NNN}-{name}/`: `{NNN}` is the feature's `STATUS.md` number (the row flipped in §4) zero-padded to three digits (`#7` → `007`); `{name}` is the feature file's kebab name. One folder holds the feature file and all of its prompts, so the newest close-outs sort last.
+- `git mv Features/FEATURE-{name}.md` (or `BUG-{name}.md`) into that folder, adding this banner at the top:
 
 ```markdown
 > **ARCHIVED — historical design record. NOT a source of truth.**
@@ -114,7 +115,7 @@ scripts/metrics.sh prices          # exit 1 + list when a model the ledger used 
 
 ## 8. Archive the prompt(s)
 
-- Move each `Prompts/PROMPT-{service}-{feature}.md` → `Prompts/Implemented/`. Keep the **Dispatch Run Report** section intact — it is the implementation trace (sessions, commits, merge).
+- `git mv` each `Prompts/PROMPT-{service}-{feature}.md` into the same `Features/Implemented/{NNN}-{name}/` folder — file names unchanged. Keep the **Dispatch Run Report** section intact — it is the implementation trace (sessions, commits, merge).
 
 ## 9. Sync repo instructions if conventions changed
 

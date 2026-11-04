@@ -38,7 +38,7 @@ Token spend is dominated by sessions in this workspace, not by the dispatched im
 - **Delegate code reading** in service repos to a read-only exploration subagent that returns a summary, when the tool has one.
 - **Never edit a template, `SPEC-GUIDELINES.md` or `AGENTS.md` from inside a workflow step.** A step that rewrites its own contract cannot be compared to the previous run. Step 0 appends to `bootstrap/OBSERVATIONS.md`; promoting an observation into a rule is a human step between runs. Enforced in Claude Code by the `PreToolUse` hook (`scripts/guard.sh`), together with the never-open rule below; other tools follow it as a rule.
 - **Never open `CHANGELOG.md`, `METRICS.md` or `metrics/ledger.jsonl`.** Add changelog entries with `scripts/changelog.sh add "<entry>"` (≤ 900 chars, one per feature, at close-out). The metrics files are written and read by `scripts/metrics.sh` — `report` prints the summary, `render` regenerates the board. An observability surface that costs context every session would defeat this budget.
-- **Search scope.** Exclude `archive/`, `bootstrap/`, `Features/Implemented/`, `Features/Staled/` and `Prompts/Implemented/` from repo-wide greps unless the task is about history.
+- **Search scope.** Exclude `archive/`, `bootstrap/`, `Features/Implemented/` and `Features/Staled/` from repo-wide greps unless the task is about history.
 - **Size caps.** Feature file ≤ 8 KB / 15 KB; prompt ≤ 8 KB / 12 KB; spec `Last updated` line ≤ ~200 chars naming the latest change only; module file 50–400 lines.
 
 ## Skills
@@ -124,10 +124,9 @@ Read:
 - `bootstrap/facts/`: mechanical fact sheets per service (`scripts/bootstrap.sh facts`) — the input of Step 0; excluded from searches. §4 is the module list (and §4b the shared layers a frontend does not split on), §7a the canonical env-var list, §12 the writer's complete read set
 - `bootstrap/OBSERVATIONS.md`: append-only log of template rules that did not decide a case — Step 0 writes here instead of editing a template, so one run's contract stays comparable to the next
 - `Features/`: pending feature (`FEATURE-*.md`), bug (`BUG-*.md`) and program (`PROGRAM-*.md`) design documents only — a program is the shared UX/architecture design of several features (WORKFLOW.md → Programs); it is never cascaded and never generates a prompt
-- `Features/Implemented/`: archived design docs for completed features (frozen historical records)
+- `Features/Implemented/`: closed work, frozen historical records — one `{NNN}-{name}/` folder per feature or bug (`{NNN}` = its `STATUS.md` number, zero-padded) holding the design file and all its prompts; programs (which have no number) at the top level
 - `Features/Staled/`: parked feature designs — not active, not implemented (see WORKFLOW.md "Staled Features")
 - `Prompts/`: active implementation prompts (each carries a repo/branch/prereq/status header)
-- `Prompts/Implemented/`: prompts for completed work
 - `repo-instructions/`: canonical copies of each service repo's instruction file (`AGENTS.md`) — seeded in Step 0, synced in Step 4 when conventions change
 - `templates/`: fill-in templates (architecture overview, conventions, status board, spec locks board, service spec, spec index, module file, feature file, bug file, program file, prompt)
 - `skills/`: workspace skills — `bootstrap-specs` (Step 0), `cascade-and-prompt` (Step 2), `dispatch-prompts` (Step 3), `close-loop` (Step 4); symlinked from `.claude/`, `.github/` and `.codex/`

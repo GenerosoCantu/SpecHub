@@ -378,14 +378,14 @@ cmd_diff() {
 
 # ---------------------------------------------------------------- portable (no machine-specific paths)
 # A hub cloned on another machine, by another user, or as a second instance must work without editing a
-# committed file. Frozen history (archive/, Features/Implemented, Features/Staled, Prompts/Implemented)
+# committed file. Frozen history (archive/, Features/Implemented, Features/Staled)
 # and the machine-written metrics/ are not checked. A home-directory path is a macOS or Linux home prefix
 # that STARTS a path (after a quote, backtick, space, `=` or the line start), so a route segment such as
 # `…/management/Users/…` never matches.
 cmd_portable() {
   head_ "portable — no machine-specific path in a tracked hub file"
   local files hits home_re
-  files="$(git -C "$HUB_DIR" ls-files | grep -vE '^(archive|Features/Implemented|Features/Staled|Prompts/Implemented|metrics)/' | grep -vE '(^|/)\.DS_Store$')"
+  files="$(git -C "$HUB_DIR" ls-files | grep -vE '^(archive|Features/Implemented|Features/Staled|metrics)/' | grep -vE '(^|/)\.DS_Store$')"
   [ -n "$files" ] || { bad "no tracked files — is $HUB_DIR a git repository?"; return; }
   home_re='(^|[^[:alnum:]_./-])/(Users|home)/[^/[:space:]`"]+/'
   hits="$( (cd "$HUB_DIR" && printf '%s\n' "$files" | tr '\n' '\0' | xargs -0 grep -nE "$home_re" 2>/dev/null) || true)"

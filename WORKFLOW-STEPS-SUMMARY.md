@@ -20,8 +20,8 @@ Tier → model (Claude CLI defaults in `scripts/dispatch.sh`, override in `spech
 | **4b — Reconcile specs** | Drift check against merged code (Explore subagent), remove `PENDING` | Same close-loop session | Standard (Sonnet) |
 | **4c — Status board** | Move STATUS row to Shipped | Same close-loop session | Standard (Sonnet) |
 | **4d — Changelog** | `changelog.sh add` (≤ 900 chars, with commit SHAs) | Same close-loop session | Standard (Sonnet) |
-| **4e — Archive feature file** | Move to `Features/Implemented/` + ARCHIVED banner | Same close-loop session | Standard (Sonnet) |
-| **4f — Archive prompts** | Move to `Prompts/Implemented/` | Same close-loop session | Standard (Sonnet) |
+| **4e — Archive feature file** | Move to `Features/Implemented/{NNN}-{name}/` + ARCHIVED banner | Same close-loop session | Standard (Sonnet) |
+| **4f — Archive prompts** | Move into the same `Features/Implemented/{NNN}-{name}/` folder | Same close-loop session | Standard (Sonnet) |
 | **4g — Sync repo instructions** | Update `CONVENTIONS.md` / `repo-instructions/` and copy them into repos (only if conventions changed) | Same close-loop session | Standard (Sonnet) |
 | **4h — Release locks** | `lock.sh release --no-push` | Same close-loop session | Standard (Sonnet) |
 | **Stale a feature** | Move to `Features/Staled/`, drop `PENDING` markers, release the lock | Human decision | — |

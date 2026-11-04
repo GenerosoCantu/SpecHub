@@ -17,7 +17,7 @@ For a feature that has completed Design (Step 1): write its contracts into the s
 4. `STATUS.md` — to find the feature's row, if it already has one (the row itself is added by `scripts/status.sh claim`, §3)
 5. `spechub.conf` — for each affected service, its `name` is the prompt's `Service` and the git root of its `dir` (resolved against `REPOS_ROOT`; `scripts/stack.sh repos` prints it relative to `REPOS_ROOT` as the 6th field) is the prompt's `Target repo`
 
-Do NOT read every module file, `WORKFLOW.md`, `00-architecture-overview.md`, `CHANGELOG.md`, `bootstrap/`, or unrelated specs. Do not grep `archive/`, `Features/Implemented/` or `Prompts/Implemented/`. These are the same files both halves need — that is why they share a session; do not re-read them between 2a and 2b except as §4 requires.
+Do NOT read every module file, `WORKFLOW.md`, `00-architecture-overview.md`, `CHANGELOG.md`, `bootstrap/`, or unrelated specs. Do not grep `archive/` or `Features/Implemented/`. These are the same files both halves need — that is why they share a session; do not re-read them between 2a and 2b except as §4 requires.
 
 ## 2. Preconditions — verify before touching a spec
 

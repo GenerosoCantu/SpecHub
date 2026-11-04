@@ -234,11 +234,13 @@ def known_features():
     """Every feature slug the hub has a file for — the vocabulary a skill's arguments are
     matched against. Longest-first so 'section-latest-news-block' beats 'section-latest'."""
     out = set()
-    for pat in ('Prompts/PROMPT-*.md', 'Prompts/Implemented/PROMPT-*.md',
-                'Features/FEATURE-*.md', 'Features/Implemented/FEATURE-*.md',
+    # Features/Implemented/ holds one {NNN}-{name}/ folder per closed feature (feature file +
+    # its prompts) — hence the recursive patterns.
+    for pat in ('Prompts/PROMPT-*.md', 'Features/Implemented/**/PROMPT-*.md',
+                'Features/FEATURE-*.md', 'Features/Implemented/**/FEATURE-*.md',
                 'Features/Staled/FEATURE-*.md', 'Features/BUG-*.md',
-                'Features/Implemented/BUG-*.md', 'Features/Staled/BUG-*.md'):
-        for f in glob.glob(os.path.join(HUB, pat)):
+                'Features/Implemented/**/BUG-*.md', 'Features/Staled/BUG-*.md'):
+        for f in glob.glob(os.path.join(HUB, pat), recursive=True):
             fe = feature_of(f)
             if fe:
                 out.add(fe)
@@ -922,7 +924,8 @@ def cmd_backfill(argv):
     new = []
 
     prompts = sorted(glob.glob(os.path.join(HUB, 'Prompts', 'PROMPT-*.md'))
-                     + glob.glob(os.path.join(HUB, 'Prompts', 'Implemented', 'PROMPT-*.md')))
+                     + glob.glob(os.path.join(HUB, 'Features', 'Implemented', '**', 'PROMPT-*.md'),
+                                 recursive=True))
     for path in prompts:
         name = re.sub(r'\.md$', '', os.path.basename(path))
         feature, service = feature_of(path), service_of(path)
