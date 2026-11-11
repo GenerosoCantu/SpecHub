@@ -112,7 +112,13 @@ new_hub() { printf '%s/%s%s\n' "$1" "$(rel_to_src "$HUB_GIT")" "${HUB_SUB:+/$HUB
 
 # name|dir|kind|git-root|path-in-repo|git-root-rel, from stack.sh (realpaths)
 repos_table() { "$STACK" repos; }
-git_roots() { { echo "$HUB_GIT"; repos_table | cut -d'|' -f4; } | while read -r g; do (cd "$g" 2>/dev/null && pwd -P) || true; done | awk 'NF && !seen[$0]++'; }
+# Only real git checkouts: a service folder outside any repo (an instance's own .mongo) is skipped.
+git_roots() {
+  { echo "$HUB_GIT"; repos_table | cut -d'|' -f4; } | while read -r g; do
+    g="$(cd "$g" 2>/dev/null && pwd -P)" || continue
+    [ "$(cd "$(git -C "$g" rev-parse --show-toplevel 2>/dev/null)" 2>/dev/null && pwd -P)" = "$g" ] && echo "$g"
+  done | awk 'NF && !seen[$0]++'
+}
 
 # --- steps ---------------------------------------------------------------------
 cmd_clone() {
