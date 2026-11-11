@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
-# scripts/dispatch.sh — WORKFLOW.md Step 3 dispatcher.
+# scripts/dispatch.sh — WORKFLOW.md dispatcher: Step 2c (check + run), Step 3 (verify, resume), Step 4 (merge).
 #
 # Runs implementation prompts from the spec hub as headless coding-agent sessions (Claude Code,
 # Codex CLI or GitHub Copilot CLI — AGENT_CLI in spechub.conf), each inside its own git worktree
 # of the target service repo, all in parallel.
 #
 #   scripts/dispatch.sh status                       the board: every active prompt, its state and its last run
+#   scripts/dispatch.sh check [<prompt>...|--all]    pre-dispatch gate (scripts/promptcheck.py): header, size, no hub
+#                                                    paths, contract rows verbatim in the spec, PENDING marker present;
+#                                                    `run` applies it first and refuses while a prompt fails
 #   scripts/dispatch.sh run <prompt> [<prompt>...]   dispatch one or more Generated prompts (parallel, detached)
 #   scripts/dispatch.sh run --all                    dispatch every Generated prompt in Prompts/
 #   scripts/dispatch.sh resume <prompt> "<message>"  continue a prompt's session (bug fixes, follow-ups; detached)
@@ -27,6 +30,7 @@
 # from spechub.conf whose `dir` lies inside that repo); without a Service line the service is inferred from
 # the file name (PROMPT-{service}-{feature}.md) or, for a single-service repo, from the repo itself.
 # Add --dry-run to `run` to print the plan without touching any repo.
+# Add --no-check to `run` to skip the pre-dispatch gate (DISPATCH_CHECK=off does the same).
 # Add --wait to `run`/`resume` to block until the sessions finish (same as running `wait` after).
 # Add --no-serve to `run`/`resume` to skip the automatic service restart.
 # Add --no-verify-fail to `resume` to suppress the automatic verification-failure record.
@@ -96,6 +100,7 @@ COPY_FILES="${DISPATCH_COPY_FILES:-${WORKTREE_COPY_FILES:-.env .env.*}}"
 LINK_DIRS="${WORKTREE_LINK_DIRS:-node_modules .venv vendor}"
 TRUST="${DISPATCH_TRUST:-1}"
 SERVE="${DISPATCH_SERVE:-stack}"
+CHECK="${DISPATCH_CHECK:-on}"
 STACK="$HUB_DIR/scripts/stack.sh"
 PROJECT="${PROJECT_NAME:-the project}"
 AGENT_CLI="${DISPATCH_AGENT_CLI:-${AGENT_CLI:-claude}}"
@@ -559,6 +564,27 @@ summarize_run() {  # summarize_run <out_json> -> sets RUN_SID RUN_COST RUN_TURNS
 # Board
 # ---------------------------------------------------------------------------
 
+check_prompts() {  # check_prompts <file>... — the pre-dispatch gate; exit 1 when any prompt fails
+  local f rc=0 svc repo
+  for f in "$@"; do
+    svc="$(prompt_service "$f")"; repo="$(target_repo "$f")"
+    hub_python "$HUB_DIR/scripts/promptcheck.py" --hub "$HUB_DIR" --service "$svc" --repo "$repo" "$f" || rc=1
+  done
+  return $rc
+}
+
+cmd_check() {  # check [<prompt>...|--all] — run the gate on the given prompts (default: every Generated one)
+  local files=() all=0 a f
+  for a in "$@"; do case "$a" in --all) all=1 ;; *) files+=("$(resolve_prompt "$a")") ;; esac; done
+  if [ "$all" = "1" ] || [ "${#files[@]}" -eq 0 ]; then
+    for f in "$PROMPTS_DIR"/PROMPT-*.md; do
+      [ -f "$f" ] && [ "$(prompt_status "$f")" = "Generated" ] && files+=("$f")
+    done
+  fi
+  [ "${#files[@]}" -gt 0 ] || die "Nothing to check (no Generated prompts given or found)."
+  check_prompts "${files[@]}"
+}
+
 cmd_status() {
   printf '%-52s %-10s %-30s %-8s %s\n' "PROMPT" "STATUS" "BRANCH" "WORKTREE" "LAST RUN"
   local f found=0
@@ -811,6 +837,7 @@ cmd_run() {
       --dry-run) DRY_RUN=1 ;;
       --no-serve) SERVE=none ;;
       --wait) do_wait=1 ;;
+      --no-check) CHECK=off ;;
       *) files+=("$(resolve_prompt "$a")") ;;
     esac
   done
@@ -822,6 +849,15 @@ cmd_run() {
   fi
   [ "${#files[@]}" -gt 0 ] || die "Nothing to dispatch (no Generated prompts given or found)."
   reap_dead
+
+  # Phase 0: the pre-dispatch gate (WORKFLOW.md 2c). Step 2 does not stop for a human review between
+  # prompt generation and dispatch, so this is what stands between a drifted prompt and a wasted run.
+  if [ "$CHECK" != "off" ]; then
+    if ! check_prompts "${files[@]}"; then
+      [ "$DRY_RUN" = "1" ] && log "Pre-dispatch check FAILED — a real run would stop here." \
+        || die "Pre-dispatch check failed — fix the spec and regenerate the prompt (scripts/dispatch.sh check), or bypass with --no-check."
+    fi
+  fi
 
   # Phase 1 (sequential): validate + set up worktrees. Git operations on one repo must not overlap.
   local f seen_repos=""
@@ -1172,11 +1208,12 @@ cmd_clean() {  # clean [--force] — every code-service repo known to stack.sh p
 
 # ---------------------------------------------------------------------------
 
-usage() { sed -n '2,31p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
+usage() { sed -n '2,35p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
 
 cmd="${1:-}"; shift || true
 case "$cmd" in
   status) cmd_status ;;
+  check)  cmd_check "$@" ;;
   run)    cmd_run "$@" ;;
   resume) cmd_resume "$@" ;;
   wait)   cmd_wait "$@" ;;

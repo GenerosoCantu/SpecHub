@@ -1,6 +1,6 @@
 # Feature & Enhancement Workflow
 
-**Last Updated:** 2026-09-07 — initial version
+**Last Updated:** 2026-11-10 — Step 2 gains 2c (dispatch forked into `hub-ops` behind the mechanical pre-dispatch gate `scripts/dispatch.sh check`); Step 3 is now Verify & Fix
 
 This document describes the end-to-end process for bootstrapping the spec hub and then designing, implementing, and documenting any new feature or enhancement to the platform. Follow it in order — each step is a prerequisite for the next.
 
@@ -11,8 +11,8 @@ This document describes the end-to-end process for bootstrapping the spec hub an
 ```
 0. BOOTSTRAP → Once per project (`scripts/bootstrap.sh init` + `bootstrap-specs` skill): detect the repos, write spechub.conf, extract fact sheets, generate every spec, the overview, CONVENTIONS.md, STATUS.md and repo-instructions/
 1. DESIGN    → The session posts its intent first (`scripts/lock.sh intend` — a notice on the spec areas, warns about overlaps, blocks nobody), then creates Features/FEATURE-{name}.md (or Features/BUG-{name}.md for a defect in closed work — see Bugs)
-2. CASCADE & PROMPT → One session, one pass (`cascade-and-prompt` skill): 2a update the relevant service spec(s) + STATUS.md row; 2b generate Prompts/PROMPT-{service}-{feature}.md (one per service) from the cascaded spec; the cascade summary comes back with the prompts
-3. IMPLEMENT → Dispatch all prompts from the hub (`dispatch-prompts` skill → `scripts/dispatch.sh`): one worktree + headless session per prompt, in parallel; services restart from the worktrees; verify by hand (rejections are recorded and fixed here)
+2. CASCADE, PROMPT & DISPATCH → One session, one pass (`implement-feature` skill): 2a update the relevant service spec(s) + STATUS.md row; 2b generate Prompts/PROMPT-{service}-{feature}.md (one per service) from the cascaded spec; 2c fork the `dispatch-prompts` skill into `hub-ops` — the pre-dispatch gate (`scripts/dispatch.sh check`), then one worktree + headless session per prompt, in parallel, until they finish and the services restart from the worktrees. Everything between the agreed design and your verification is this one session
+3. VERIFY & FIX → Human: test each prompt in implementation order against the services running from the worktrees. Accepted → name it in the Step 4 request. Rejected → a Step 3 session (`dispatch-prompts` skill) records it (`verify --fail`) and fixes it in the same headless session (`resume`)
 4. CLOSE     → Record the verification, merge branches into the base branch and push it (services back on main checkouts, worktree folders deleted), update specs + STATUS.md + CHANGELOG, sync repo instructions, archive feature file & prompts, release the spec locks
 ```
 
@@ -26,8 +26,8 @@ Token spend in this workflow is dominated by the hub sessions in this workspace,
 
 | Rule | Detail |
 |---|---|
-| **One step per session** | End the session at every step boundary — each skill ends by saying so. Never chain design → cascade → dispatch → close in one session. |
-| **Model per step** | Three tiers, mapped to concrete models per agent CLI in `spechub.conf`: **Light** (cheapest), **Standard**, **Advanced** (strongest reasoning). Step 0 bootstrap: Standard (writers forked per service). Step 1 design: Advanced. Step 2 cascade & prompt: Standard — switch the session model before invoking the skill. Step 3 dispatch and Step 4 close-out: Standard, forked into the `hub-ops` subagent where the tool supports it; the main session receives only the report. |
+| **One step per session** | End the session at every step boundary — each skill ends by saying so. Never chain design → cascade → close in one session. Dispatch (2c) is the one deliberate exception: it is forked from the cascade session into `hub-ops`, so only its report enters that session's context. |
+| **Model per step** | Three tiers, mapped to concrete models per agent CLI in `spechub.conf`: **Light** (cheapest), **Standard**, **Advanced** (strongest reasoning). Step 0 bootstrap: Standard (writers forked per service). Step 1 design: Advanced. Step 2 cascade, prompt & dispatch: Standard — switch the session model before invoking the skill; 2c runs forked into the `hub-ops` subagent. Step 3 verify & fix and Step 4 close-out: Standard, forked into `hub-ops` where the tool supports it; the main session receives only the report. |
 | **Read only what the skill lists** | Each skill names its required reads. Do not open `WORKFLOW.md`, `00-architecture-overview.md`, or unrelated specs "for context". Index files route to module files; never read a whole split spec. |
 | **Delegate reconnaissance** | Reading code in a service repo (Step 1 design questions, Step 4 drift check) goes to an `Explore` subagent that returns a summary, not the files. |
 | **Size caps** | Feature file ≤ 8 KB (enhancement) / ≤ 15 KB (new module). Prompt ≤ 8 KB / ≤ 12 KB. Changelog entry ≤ 900 characters. Spec `Last updated` line ≤ ~200 characters, naming the latest change only. Module file 50–400 lines. |
@@ -87,11 +87,11 @@ A feature file should cover:
 
 ---
 
-## Step 2 — Cascade & Prompt
+## Step 2 — Cascade, Prompt & Dispatch
 
-**Update the service spec(s), then create `Prompts/PROMPT-{service}-{feature}.md` (one per affected service) — in one session, in that order**
+**Update the service spec(s), create `Prompts/PROMPT-{service}-{feature}.md` (one per affected service), then dispatch them — in one session, in that order**
 
-Open a **new agent session** in this workspace, switch to a Standard-tier model (this step is transcription, not design), and use the `cascade-and-prompt` skill (`skills/cascade-and-prompt/`), which encodes this step's required reads, ordering, and prompt structure. Both halves read exactly the same files — `CONVENTIONS.md`, the relevant service spec (index + `00-core.md` + the affected module file(s) for a split spec), not every module — which is why they share a session. They are still two ordered sub-steps — spec on disk first, prompts transcribed from it — but they run in one uninterrupted pass: the session does not stop for a review between them.
+Open a **new agent session** in this workspace, switch to a Standard-tier model (this step is transcription, not design), and use the `implement-feature` skill (`skills/implement-feature/`, formerly `cascade-and-prompt`), which encodes this step's required reads, ordering, and prompt structure. Both halves read exactly the same files — `CONVENTIONS.md`, the relevant service spec (index + `00-core.md` + the affected module file(s) for a split spec), not every module — which is why they share a session. They are still two ordered sub-steps — spec on disk first, prompts transcribed from it — but they run in one uninterrupted pass: the session does not stop for a review between them. The third sub-step, 2c, reads nothing: it forks the `dispatch-prompts` skill into the `hub-ops` subagent, which gates and runs the prompts and hands back a report. From the agreed design to the human verification there is exactly one hub session.
 
 ### 2a. Cascade into the service specs
 
@@ -101,7 +101,7 @@ For a split spec: cascade into the relevant **module file(s)**. A new module get
 
 The feature's `STATUS.md` row is added first, before any spec edit, by `scripts/status.sh claim "<Feature name>" <service>...` — never by hand. Right after it, `scripts/lock.sh claim <feature> <file>...` names every spec / module file the cascade is about to edit: it upgrades the feature's **designing** row to **held** on exactly those files (the coarse intent is replaced), or extends an existing hold. From here to close-out the file is half-written, so it refuses when another feature *holds* one of them — nothing is cascaded over a held file — and only warns when another feature is merely designing against it (that design re-validates after this one closes). The claim fast-forwards the hub to origin, takes the next free number, adds the In Flight row (each affected service Pending) and pushes it as its own commit. Every instance of the stack (another folder or another laptop, see `scripts/instance.sh`) has its own `STATUS.md`, so "next sequential number" read locally would give two instances the same number; the push to origin is what serializes them, and a rejected push retries on top of the other instance's claim. `--no-push` claims offline; `scripts/status.sh check` (also warned by `scripts/metrics.sh render`) then catches a collision when the hubs meet. Metrics are keyed by the feature slug, not the number, so a renumbered row moves no cost.
 
-**Cascade summary — record, don't pause.** Note every spec file touched (with the `PENDING` contracts added), any index-table row, the `STATUS.md` row, and every place the cascade adapted the feature file's proposal to an existing spec convention. This summary is the first part of the step's final report, next to the generated prompts; the session continues straight into 2b. The review happens once, on spec and prompts together, before Step 3 is started in its own session — a wrong name found then is fixed in the spec and the affected prompt regenerated (cheap, on the Standard tier). If the user explicitly asks for a checkpoint after the cascade, stop there instead.
+**Cascade summary — record, don't pause.** Note every spec file touched (with the `PENDING` contracts added), any index-table row, the `STATUS.md` row, and every place the cascade adapted the feature file's proposal to an existing spec convention. This summary is the first part of the step's final report, next to the generated prompts and the dispatch report; the session continues straight into 2b. There is no human review between the prompts and their dispatch: the pre-dispatch gate in 2c checks mechanically what that review used to catch (contract rows verbatim in the spec, header, size, no hub paths, `PENDING` markers), and a wrong name that slips through is caught at verification and fixed with `resume`. If the user explicitly asks for a checkpoint after the cascade or after the prompts, stop there instead — the checkpoint is the exception, dispatch is the default.
 
 > **Why write the spec before the prompt?** The implementation prompt is generated *from* the spec. If the spec is vague or incomplete, the prompt will be too, and the agent will invent conventions. Writing the spec first forces every decision to be explicit — field names, validation rules, access control — which is exactly what the agent needs to produce correct code on the first pass.
 
@@ -120,7 +120,7 @@ Each prompt must be **stateless and self-contained** (`templates/PROMPT-TEMPLATE
 > **Recommended model:** {tier} — {one-line reason}
 ```
 
-The status line makes `Prompts/` a dispatch board: `Generated` (not yet applied), `Applied` (implemented, awaiting human verification), `Verified` (verified in the repo; ready for Step 4). The dispatcher flips `Generated → Applied` automatically in Step 3; a human flips `Applied → Verified` (`scripts/dispatch.sh verify`). The `Recommended model` line is read by the dispatcher and selects the model of the headless session, so it must start with the tier name (`Light`, `Standard`, or `Advanced`); `spechub.conf` maps the tier to a concrete model for the chosen agent CLI.
+The status line makes `Prompts/` a dispatch board: `Generated` (not yet applied), `Applied` (implemented, awaiting human verification), `Verified` (verified in the repo; ready for Step 4). The dispatcher flips `Generated → Applied` automatically in 2c; a human flips `Applied → Verified` (`scripts/dispatch.sh verify`). The `Recommended model` line is read by the dispatcher and selects the model of the headless session, so it must start with the tier name (`Light`, `Standard`, or `Advanced`); `spechub.conf` maps the tier to a concrete model for the chosen agent CLI.
 
 | Prompt section | What it contains |
 |---------------|-----------------|
@@ -141,23 +141,28 @@ Additionally, include service-specific detail:
 
 For cross-service features, generate one prompt per service. The frontend prompt must explicitly declare the backend prompt as a prerequisite (in the dispatch header's `Prerequisites:` line), and the feature file's `Implementation order` line must be reflected across the set of prompts.
 
-**Prerequisites do not gate implementation.** Every prompt is generated from the spec, not from another service's code, so all prompts of a feature are dispatched at the same time in Step 3. The `Prerequisites:` line defines the order in which prompts are *verified* (Step 3) and *merged* (Step 4a): a frontend is verified against its already-verified backend.
+**Prerequisites do not gate implementation.** Every prompt is generated from the spec, not from another service's code, so all prompts of a feature are dispatched at the same time in 2c. The `Prerequisites:` line defines the order in which prompts are *verified* (Step 3) and *merged* (Step 4a): a frontend is verified against its already-verified backend.
 
 > **Why one prompt per service?** Each service repo is a separate Git context. Applying everything in one prompt would require the agent to context-switch between two entirely different codebases in the same session, which degrades quality. Isolated prompts keep the agent focused on one codebase at a time and make the output easier to review.
 
 ---
 
-## Step 3 — Implement
+### 2c. Dispatch the prompts
 
-**Dispatch the prompts from the hub — one git worktree and one headless session per prompt, all in parallel**
+**Fork, do not read.** With the prompts on disk, the session invokes the `dispatch-prompts` skill, which runs forked in the `hub-ops` subagent (Standard tier): the orchestration — board, gate, dry run, launch, wait, run reports — never enters the cascade session's context, and the main session receives a report of under 40 lines that it appends to its own. A tool without forked skills runs the same skill in a fresh session right after this one.
 
-In this workspace, use the `dispatch-prompts` skill (`skills/dispatch-prompts/`), which drives `scripts/dispatch.sh`. Every prompt with `Status: Generated` is dispatched at once — including prompts whose prerequisites are not implemented yet (prerequisites order verification, not implementation).
+What the fork does, in order:
+
+1. **Pre-dispatch gate** — `scripts/dispatch.sh check` (`scripts/promptcheck.py`) on every `Generated` prompt: dispatch header complete and well-formed, size cap, no spec-hub path in the body, every data row of a Schema / Endpoint / Naming / Contract table found verbatim in the service's spec files (`NN-{service}.md`, `NN-{service}/*.md`), and a `PENDING` marker present in that spec (feature branches). `run` applies the same gate first and refuses while any prompt fails (`--no-check` / `DISPATCH_CHECK=off` bypass it, on request only). This is what stands between a drifted prompt and a wasted run now that nobody reads the prompts before they go out. A failure is fixed **in the spec**, the prompt regenerated from it, and the gate re-run — never by patching the prompt body. The gate cannot read a contract written as prose; it warns, which is one more reason the contracts are tables copied from the spec.
+2. **Dry run** — `scripts/dispatch.sh run --all --dry-run` prints the resolved repo, service, branch, worktree and model per prompt; it goes into the report.
+3. **Launch and wait** — `scripts/dispatch.sh run --all --wait`: one worktree and one detached headless session per prompt, in parallel, each prompt flipped to `Applied` with its Dispatch Run Report, the affected services restarted from the worktrees.
 
 ```bash
 scripts/dispatch.sh status                # dispatch board (state + last run per prompt)
-scripts/dispatch.sh run --all             # dispatch every Generated prompt in parallel; returns at once
-scripts/dispatch.sh wait                  # block until every session has finished; exit 1 if any failed
-scripts/dispatch.sh run --all --dry-run   # show the plan, touch nothing
+scripts/dispatch.sh check --all           # the gate alone; exit 1 names what is wrong
+scripts/dispatch.sh run --all --dry-run   # gate + plan, touch nothing
+scripts/dispatch.sh run --all --wait      # gate, dispatch every Generated prompt in parallel, block until done
+scripts/dispatch.sh wait                  # block again if the previous call timed out; exit 1 if any failed
 ```
 
 What the dispatcher does for each prompt:
@@ -170,13 +175,39 @@ What the dispatcher does for each prompt:
 
 Rules:
 
+- **Prerequisites do not gate dispatch.** Every prompt with `Status: Generated` is dispatched at once — including prompts whose prerequisites are not implemented yet (prerequisites order verification and merge).
 - **Launch, then wait.** `run` and `resume` return at once; block with `scripts/dispatch.sh wait` (exit 0 all ok, 1 a run failed or was killed, 2 still running with `--timeout`). A prompt still `Generated` after `wait` has failed — the report entry says why. The `workspace has not been trusted` line in a run's stderr log is harmless (the repo's own settings allow-list is ignored; the dispatcher passes its own).
-- **Verified stays human.** The dispatcher never flips `Verified`. With the services already running from the worktrees, review each prompt (diff read, build run, endpoints/UI exercised) in the feature's implementation order. The verdict is recorded where its follow-up happens: an **accepted** prompt is named in the Step 4 request ("verified: …, close the loop") and the `close-loop` skill runs `scripts/dispatch.sh verify <prompt>` before merging — a separate session just to run that one command is not worth its startup; a **rejected** prompt is recorded in a Step 3 session with `scripts/dispatch.sh verify <prompt> --fail "<reason>"` and fixed with `resume`. Only `Verified` prompts graduate to the merge.
-- **Bug fixes go to the same session.** `scripts/dispatch.sh resume <prompt> "<what to fix>"` continues the recorded session ID in the same worktree, so the model keeps the full implementation in context, then restarts that service from the worktree. For interactive debugging, resume the session inside the worktree with your CLI (`claude --resume <session-id>`, `codex resume <id>`, `copilot --resume <id>`).
 - **Never implement in the repo's main checkout.** All work lives on the feature branch in its worktree until Step 4a merges it and deletes it.
 - **Fallback: manual session.** A prompt that genuinely needs an interactive session can still be applied by hand — open a session inside the worktree the dispatcher created (or create one: `git worktree add -b <branch> <repo>-worktrees/<branch> <base>`), apply the prompt, commit, and flip `Status:` to `Applied` yourself. Step 4a merges it the same way.
 
+The report that comes back — cascade summary, prompt files, gate result, run results with every `DEVIATIONS` line, services on worktrees, verification order — is the output of Step 2. Then the session ends: Step 3 is human.
+
 > **Why hub-dispatched instead of a manual session per repo?** One codebase per context and no carry-over between prompts are exactly what a fresh headless process with its working directory in the service worktree provides. Centralizing the trigger adds what cannot be done by hand: every prompt starts at the same time, every run is logged against its prompt, and the session ID is kept so follow-ups land in the same context.
+
+> **Why dispatch from the cascade session instead of its own session?** The separate Step 3 session existed to put a human review between the prompts and their dispatch. Its startup cost a hub session per feature, while a prompt that drifted from the spec is cheap to catch mechanically (the gate) and cheap to fix after the fact (`resume` on the Light tier). The fork keeps the two steps' contexts apart just as two sessions did.
+
+---
+
+## Step 3 — Verify & Fix
+
+**Human verification against the services running from the worktrees; rejections go back to the same headless session**
+
+Nothing in this step is automated except the recording. With the services already running from the worktrees (2c), review each prompt — diff read, build run, endpoints/UI exercised — in the feature's implementation order (the `Prerequisites:` lines): a frontend is verified against its already-verified backend. Verification has two outcomes and **both must be recorded**:
+
+- **Accepted** → name the prompt in the Step 4 request ("verified: …, close the loop"); the `close-loop` skill runs `scripts/dispatch.sh verify <prompt>` before merging. A separate session just to run that one command is not worth its startup. Only `Verified` prompts graduate to the merge.
+- **Rejected** → a Step 3 session in this workspace, `dispatch-prompts` skill (forked into `hub-ops`): `scripts/dispatch.sh verify <prompt> --fail "<reason>"` records the rejection (the prompt stays `Applied` — never back to `Generated`, which would let `run` start a fresh session and lose the thread), then `scripts/dispatch.sh resume <prompt> "<what to fix>"` continues the recorded session ID in the same worktree, so the model keeps the full implementation in context, and restarts that service from the worktree. `resume` on a prompt with no verification since its last run records the rejection for you.
+
+```bash
+scripts/dispatch.sh verify PROMPT-api-x --fail "the dropdown writes a string, not a boolean"
+scripts/dispatch.sh resume PROMPT-api-x "The DTO must reject empty slugs; add the validator and a test." --wait
+```
+
+Rules:
+
+- **Verified stays human.** The dispatcher never flips `Verified`, and neither does a skill.
+- **Bug fixes go to the same session.** Never open a new run for a follow-up on an `Applied` prompt. For interactive debugging, resume the session inside the worktree with your CLI (`claude --resume <session-id>`, `codex resume <id>`, `copilot --resume <id>`).
+- **Deviations are triaged here.** Each run report carries the implementing session's `DEVIATIONS`. Unacceptable ones are sent back with `resume`; acceptable ones are written down for Step 4, where the spec absorbs them. A deviation that affects another service's prompt is resumed into that prompt's session too, before verifying it.
+- **A design problem is not a resume.** If verification shows the design itself was wrong, not a name or a shape: close out what was built, then open a new feature file (Step 1).
 
 ---
 
@@ -249,7 +280,8 @@ After the implementation is verified, do all of the following **in a single pass
 | Archived feature design file | `Features/Implemented/{NNN}-{kebab-name}/FEATURE-{kebab-name}.md` (`{NNN}` = `STATUS.md` number, zero-padded) | `Features/Implemented/012-in-app-notifications/` |
 | Staled feature design file | `Features/Staled/FEATURE-{kebab-name}.md` | — |
 | Implementation prompt | `Prompts/PROMPT-{service}-{feature}.md` | `Prompts/PROMPT-api-notifications.md` |
-| Archived implementation prompt | `Features/Implemented/{NNN}-{feature}/PROMPT-{service}-{feature}.md` (beside its feature file) | — || Bug design file | `Features/BUG-{kebab-name}.md` (archived and staled like a feature file) | `Features/BUG-story-slug-collision.md` |
+| Archived implementation prompt | `Features/Implemented/{NNN}-{feature}/PROMPT-{service}-{feature}.md` (beside its feature file) | — |
+| Bug design file | `Features/BUG-{kebab-name}.md` (archived and staled like a feature file) | `Features/BUG-story-slug-collision.md` |
 | Program design file | `Features/PROGRAM-{kebab-name}.md` (archived and staled like a feature file; never cascaded) | `Features/PROGRAM-theming.md` |
 | Feature branch | `feature/{kebab-name}` (unique per prompt) | `feature/notifications` |
 | Bug-fix branch | `fix/{kebab-name}` (unique per prompt) | `fix/story-slug-collision` |
@@ -263,10 +295,9 @@ After the implementation is verified, do all of the following **in a single pass
 |-----------|---------|-------|
 | Bootstrapping the hub (step 0) | New session; `bootstrap-specs` skill forks one `spec-writer` per service. **End the session when the files are on disk.** | Standard |
 | Designing a feature (writing the feature file, step 1) | New session — the feature file is upstream of the spec and the code, so it must not inherit another feature's context. Its first action is `scripts/lock.sh intend` (a notice, not a lock). Code reconnaissance via `Explore` subagents. **End the session when the file is written.** | Advanced |
-| Cascading into the specs and generating prompts (step 2) | New session — one session for both halves, `cascade-and-prompt` skill. **End the session when the prompts are on disk.** | Standard |
-| Dispatching prompts (step 3) | New session; `dispatch-prompts` skill runs forked in a `hub-ops` subagent — the main session gets the report | Standard |
-| Implementing any prompt (backend or frontend) | Headless session dispatched from the hub (`scripts/dispatch.sh run`), in its own worktree; all prompts of a feature run in parallel | Per the prompt header (Light by default) |
-| Verifying a dispatched prompt | Human, against the services the dispatcher restarted from the worktrees, in implementation order. Accepted → say so in the Step 4 request (the `close-loop` skill records it with `scripts/dispatch.sh verify`). Rejected → Step 3 session, `verify --fail` + `resume` | — |
+| Cascading, generating prompts and dispatching (step 2) | New session — `implement-feature` skill does 2a and 2b, then forks `dispatch-prompts` into `hub-ops` for 2c (gate, dry run, run, wait). **End the session when the dispatch report is in.** | Standard |
+| Implementing any prompt (backend or frontend) | Headless session dispatched from the hub in 2c (`scripts/dispatch.sh run`), in its own worktree; all prompts of a feature run in parallel | Per the prompt header (Light by default) |
+| Verifying a dispatched prompt (step 3) | Human, against the services the dispatcher restarted from the worktrees, in implementation order. Accepted → say so in the Step 4 request (the `close-loop` skill records it with `scripts/dispatch.sh verify`). Rejected → Step 3 session, `dispatch-prompts` skill forked in `hub-ops`: `verify --fail` + `resume` | — |
 | Fixing a bug in the current implementation | Same session, resumed: `scripts/dispatch.sh resume <prompt> "<fix>"` | Per the prompt header |
 | Interactive debugging of a dispatched prompt | Resume the session inside the worktree with your CLI (session ID is in the run report) | Per the prompt header |
 | Closing the loop (step 4) | New session whose request names the verified prompts; `close-loop` skill runs forked in a `hub-ops` subagent, records the verification, merges and pushes | Standard |

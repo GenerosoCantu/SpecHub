@@ -1,6 +1,6 @@
 # SpecHub Steps — Quick Summary
 
-**Last Updated:** 2026-09-30
+**Last Updated:** 2026-11-10
 
 One-page cheat sheet for the workflow. Authoritative detail stays in `WORKFLOW.md` (process) and `AGENTS.md` (routing); the tier → model mapping lives in `spechub.conf` (`MODEL_LIGHT` / `MODEL_STANDARD` / `MODEL_ADVANCED`).
 
@@ -10,10 +10,9 @@ One-page cheat sheet for the workflow. Authoritative detail stays in `WORKFLOW.m
 |---|---|---|---|
 | **0 — Bootstrap** (`bootstrap-specs`) | Once per project: `scripts/bootstrap.sh init` detects repos and writes `spechub.conf` + fact sheets; the skill forks one `spec-writer` per service and assembles the specs, overview, `CONVENTIONS.md`, `STATUS.md`, `repo-instructions/`. | New session (forks one `spec-writer` per service) | Standard |
 | **1 — Design** | `scripts/lock.sh intend` first, then write `Features/FEATURE-{name}.md` (or `BUG-{name}.md`). No spec or code edits. Code recon via `Explore` subagents. | New session — must not inherit another feature's context | **Advanced** |
-| **2 — Cascade & Prompt** (`cascade-and-prompt`) | One pass, no stop between halves: 2a `scripts/status.sh claim` + `lock.sh claim`, cascade the feature into the spec / module files and add the `STATUS.md` row; 2b re-read the cascaded spec from disk and generate `Prompts/PROMPT-{service}-{feature}.md`. | New session | Standard |
-| **3 — Dispatch** (`dispatch-prompts`) | Runs every `Generated` prompt via `scripts/dispatch.sh run` — one worktree + detached headless session per prompt, all in parallel — flips them to `Applied` and restarts the affected services from the worktrees. Rejections are recorded (`verify --fail`) and fixed with `resume` here. | New session, forked into the `hub-ops` subagent (main session only gets the report) | Standard |
-| **3.5 — Implementation runs** | Each prompt implemented headlessly inside its own worktree of the target repo. Not a hub session; never run in a repo's main checkout. | Dispatched automatically by Step 3 | Per the prompt header (Light by default) |
-| **3.9 — Verification** | Exercise the restarted services in implementation order. Accepted → name the prompt in the Step 4 request. Rejected → back to a Step 3 session (`verify --fail` + `resume`). | **Head decision** — human only; no skill decides it | — |
+| **2 — Cascade, Prompt & Dispatch** (`implement-feature`) | One pass, no stop between parts: 2a `scripts/status.sh claim` + `lock.sh claim`, cascade the feature into the spec / module files and add the `STATUS.md` row; 2b re-read the cascaded spec from disk and generate `Prompts/PROMPT-{service}-{feature}.md`; 2c fork `dispatch-prompts` — the gate (`scripts/dispatch.sh check`), then `run --all --wait`: one worktree + detached headless session per prompt, all in parallel, flipped to `Applied`, services restarted from the worktrees. | New session; 2c forked into the `hub-ops` subagent (the session only gets its report) | Standard |
+| **2.5 — Implementation runs** | Each prompt implemented headlessly inside its own worktree of the target repo. Not a hub session; never run in a repo's main checkout. | Dispatched automatically by 2c | Per the prompt header (Light by default) |
+| **3 — Verify & Fix** (`dispatch-prompts` for the fixes) | Exercise the restarted services in implementation order. Accepted → name the prompt in the Step 4 request. Rejected → a Step 3 session records it (`verify --fail`) and resumes the prompt's headless session (`resume`). | **Head decision** — human only; no skill decides it. A fix is a new session forked into `hub-ops` | — (fix runs: per the prompt header) |
 | **4 — Close the Loop** (`close-loop`) | Records the verifications, merges each branch into the base branch and pushes, reconciles the specs to the built state, flips `STATUS.md`, adds the changelog entry, re-renders metrics, archives feature file + prompts, syncs repo instructions, releases the locks. | New session naming the verified prompts, forked into `hub-ops` | Standard |
 
 ## Off-cycle actions

@@ -46,3 +46,4 @@
 - [ ] Class B only: cascade the corrected contract into {spec / module file(s)} as PENDING (Step 2a)
 - [ ] Add row to STATUS.md
 - [ ] Generate Prompts/PROMPT-{service}-{bug-name}.md (Step 2b, same session)
+- [ ] Gate (`scripts/dispatch.sh check`) and dispatch the prompt (Step 2c, same session, forked into `hub-ops`)

@@ -45,3 +45,4 @@
 - [ ] Cascade into {spec / module file(s)} as PENDING (Step 2a)
 - [ ] Add row to STATUS.md
 - [ ] Generate Prompts/PROMPT-{service}-{feature}.md (per service, in implementation order — Step 2b, same session)
+- [ ] Gate (`scripts/dispatch.sh check`) and dispatch every prompt (Step 2c, same session, forked into `hub-ops`)

@@ -6,6 +6,8 @@
       "Bash(scripts/bootstrap.sh facts)",
       "Bash(scripts/bootstrap.sh services)",
       "Bash(scripts/dispatch.sh status)",
+      "Bash(scripts/dispatch.sh check)",
+      "Bash(scripts/dispatch.sh check *)",
       "Bash(scripts/dispatch.sh run *)",
       "Bash(scripts/dispatch.sh resume *)",
       "Bash(scripts/dispatch.sh wait)",

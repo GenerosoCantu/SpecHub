@@ -1,13 +1,13 @@
 ---
-name: cascade-and-prompt
-description: Cascade a designed feature or bug fix (FEATURE- or BUG- file) into the service specs and generate its stateless implementation prompts in one session (WORKFLOW.md Step 2). Use when the user asks to cascade a feature, generate/create/regenerate PROMPT-{service}-{feature}.md files, or says "step 2", "cascade", or "generate the prompts" for a designed feature.
+name: implement-feature
+description: Implement a designed feature or bug fix (FEATURE- or BUG- file in Features/) — cascade it into the service specs, generate its stateless implementation prompts and dispatch them, in one session (WORKFLOW.md Step 2 — 2a, 2b, then 2c forked into hub-ops); formerly cascade-and-prompt. Use when the user says "implement", "implement the feature", "step 2", "cascade", or asks to generate/regenerate PROMPT-{service}-{feature}.md files for a designed feature or bug.
 ---
 
-> **Session rule:** this step runs on a **Standard-tier** model in a fresh session (switch the model before invoking). It is transcription, not design. When the prompts are on disk, **end the session**: Step 3 starts a new one.
+> **Session rule:** this step runs on a **Standard-tier** model in a fresh session (switch the model before invoking). It is transcription, not design. When the prompts are on disk, §7 forks the dispatch into `hub-ops`; when its report is in, **end the session**: Step 3 (verification) is human.
 
-# Cascade & Prompt (Step 2)
+# Implement the Feature — Cascade, Prompt & Dispatch (Step 2)
 
-For a feature that has completed Design (Step 1): write its contracts into the service spec(s) (2a), then produce one stateless, self-contained prompt per affected service from those spec edits (2b). Both halves run in this one session, in that order, in one uninterrupted pass — do not stop between them unless the user explicitly asked for a checkpoint after the cascade.
+For a feature that has completed Design (Step 1): write its contracts into the service spec(s) (2a), produce one stateless, self-contained prompt per affected service from those spec edits (2b), then dispatch the prompts (2c) by forking the `dispatch-prompts` skill. All three run in this one session, in that order, in one uninterrupted pass — do not stop between them unless the user explicitly asked for a checkpoint (after the cascade, or after the prompts and before the dispatch).
 
 ## 1. Required reads — in this order, nothing more
 
@@ -38,7 +38,7 @@ Write the feature into the affected spec(s) **as if it were already implemented*
 - Split specs: edit the relevant **module file(s)**. A new module gets its own file in the directory (`templates/MODULE-TEMPLATE.md`) plus a row in the index file's File Map. Never add module content to an index file.
 - Where the feature file's proposed name or shape conflicts with a convention already in the spec, the spec's convention wins — adapt the contract, and note the change for the report.
 
-**Cascade summary — record it, do not pause.** Keep a list of each spec/module file touched and the `PENDING` contracts added, any index-table row, the `STATUS.md` row, and every place the cascade adapted the feature file's proposal to an existing convention. It opens the final report (§6). Then continue straight into §4: the user reviews spec and prompts together before Step 3 starts, and a wrong name found then is fixed in the spec and the affected prompt regenerated.
+**Cascade summary — record it, do not pause.** Keep a list of each spec/module file touched and the `PENDING` contracts added, any index-table row, the `STATUS.md` row, and every place the cascade adapted the feature file's proposal to an existing convention. It opens the final report (§8). Then continue straight into §4. Nobody reviews the prompts before they are dispatched: the pre-dispatch gate (§7) checks mechanically that every contract row is in the spec, and a wrong name that slips through is caught at verification and fixed with `resume`.
 
 ## 4. Generate the prompts (2b)
 
@@ -57,7 +57,7 @@ Every prompt MUST open with the dispatch header:
 > **Recommended model:** {tier} — {one-line reason, carried from the feature file}
 ```
 
-Header rules the dispatcher (Step 3, `scripts/dispatch.sh`) relies on: `Target repo` is the git root relative to `REPOS_ROOT` (for a monorepo, the repo, not the service folder) — relative, so a prompt committed in one instance of the stack dispatches into the same repo of whichever instance runs it; an absolute path is still accepted; `Service` names the spechub.conf service, which tells the dispatcher which subtree the prompt owns and which service to restart; `Branch` is `feature/{kebab-name}`, or `fix/{kebab-name}` for a bug (unique per prompt — two prompts on the same repo need two branches); `Recommended model` starts with the tier name (`Light`, `Standard`, or `Advanced`) since it selects the session's model through `spechub.conf`. Prerequisites do not block dispatch — all prompts of a feature run in parallel — they order verification and merge, and must reflect the feature file's `Implementation order` line.
+Header rules the dispatcher (2c, `scripts/dispatch.sh`) relies on: `Target repo` is the git root relative to `REPOS_ROOT` (for a monorepo, the repo, not the service folder) — relative, so a prompt committed in one instance of the stack dispatches into the same repo of whichever instance runs it; an absolute path is still accepted; `Service` names the spechub.conf service, which tells the dispatcher which subtree the prompt owns and which service to restart; `Branch` is `feature/{kebab-name}`, or `fix/{kebab-name}` for a bug (unique per prompt — two prompts on the same repo need two branches); `Recommended model` starts with the tier name (`Light`, `Standard`, or `Advanced`) since it selects the session's model through `spechub.conf`. Prerequisites do not block dispatch — all prompts of a feature run in parallel — they order verification (Step 3) and merge (Step 4), and must reflect the feature file's `Implementation order` line.
 
 Then the body, per WORKFLOW.md Step 2b:
 
@@ -84,8 +84,16 @@ Then the body, per WORKFLOW.md Step 2b:
 
 A prompt is complete only if a brand-new session in the target repo could implement it without asking a question or reading an unnamed file. Re-read each prompt against that bar before finishing. Do not include spec-hub file paths in the prompt body — the implementing session has no access to this workspace. Every contract in the prompt must appear, character for character, in a `PENDING`-marked spec passage written in 2a (for a Class A bug: in the spec passage the bug file cites); if one does not, fix the spec, not the prompt.
 
-## 6. Finish
+## 6. Mechanical gate — before the fork
 
-Report, in this order: the cascade summary from §3 (spec files changed, `PENDING` contracts, index/STATUS rows, the spec files held in `LOCKS.md`, convention adaptations), then the generated prompt files with their sizes, and the order in which they must be verified and merged (they are all dispatched together in Step 3 via the `dispatch-prompts` skill). This report is the review point for the whole step.
+Run `scripts/dispatch.sh check --all` (the same gate `run` applies before touching a repo). It checks every `Generated` prompt for a complete dispatch header, the size cap, spec-hub paths in the body, every data row of a Schema / Endpoint / Naming / Contract table found verbatim in the service's spec files, and a `PENDING` marker in that spec. A **✖** line is fixed here, while the spec and the prompts are still in context: fix the **spec** (or the header), regenerate the prompt from it with the copy rules of §4, re-run the check. Never patch a table row in the prompt by hand to make the check pass. A **⚠** line (prose contracts the gate cannot read, a header row that differs) is reported, not fixed. Do not fork while a ✖ remains — the fork would only refuse.
 
-Then tell the user, in one line: **"Step 2 is done — start a new session for Step 3 (`dispatch-prompts`)."** Do not continue into dispatch in this session.
+## 7. Dispatch (2c) — fork, do not read
+
+Unless the user asked for a checkpoint before dispatch, invoke the `dispatch-prompts` skill now (`Skill(skill="dispatch-prompts", args="<feature-name>")`). It carries `context: fork` and runs in the `hub-ops` subagent: the board, the dry run, `run --all --wait`, the wait loop and the run reports stay in that isolated context, and only its report (under 40 lines) comes back here. Do not read the prompts again, do not call `scripts/dispatch.sh run` from this session, and do not poll: the fork blocks until every headless session has finished and the services are restarted from the worktrees. In a tool without forked skills, tell the user to run the `dispatch-prompts` skill in a fresh session next, and end here.
+
+## 8. Finish
+
+Report, in this order: the cascade summary from §3 (spec files changed, `PENDING` contracts, index/STATUS rows, the spec files held in `LOCKS.md`, convention adaptations), the generated prompt files with their sizes and the gate result (§6), then the dispatch report from §7 verbatim (run results, commits, `DEVIATIONS`, services on worktrees), and the order in which the prompts must be verified and merged. This report is the review point for the whole step — the user's next action is to verify.
+
+Then tell the user, in one line: **"Step 2 is done — the services run from the worktrees; verify them in the order above (Step 3), then start a new session for Step 4 (`close-loop`) naming the verified prompts."** Do not continue into verification or close-out in this session.

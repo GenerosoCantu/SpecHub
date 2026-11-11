@@ -21,8 +21,12 @@ CONF   = os.path.join(HUB, 'spechub.conf')
 SCHEMA = 1
 
 # Which WORKFLOW step a skill belongs to, and the tier policy that step is supposed to run on.
-STEP_OF = {'bootstrap-specs': 0, 'cascade-and-prompt': 2, 'dispatch-prompts': 3, 'close-loop': 4}
-STEP_NAME = {0: 'bootstrap', 1: 'design', 2: 'cascade & prompt', 3: 'dispatch', 4: 'close-loop'}
+# Step 2 ends by forking dispatch-prompts (2c) from the implement-feature session; a session that
+# used both skills is attributed to the lowest step among them, i.e. step 2. A session that used only
+# dispatch-prompts is a Step 3 verify-and-fix session (verify --fail, resume). The Step 2 skill was
+# named cascade-and-prompt until 2026-11; older transcripts still carry that name, so both map.
+STEP_OF = {'bootstrap-specs': 0, 'implement-feature': 2, 'cascade-and-prompt': 2, 'dispatch-prompts': 3, 'close-loop': 4}
+STEP_NAME = {0: 'bootstrap', 1: 'design', 2: 'cascade, prompt & dispatch', 3: 'verify & fix', 4: 'close-loop'}
 POLICY_TIER = {0: 'Standard', 1: 'Advanced', 2: 'Standard', 3: 'Standard', 4: 'Standard'}
 TOKEN_KEYS = ('in', 'out', 'cache_read', 'cache_write_5m', 'cache_write_1h', 'thinking')
 
@@ -442,7 +446,7 @@ def cmd_emit(argv):
         agent = f.get('agent', 'claude')
         r = parse_run_json(f.get('json'), agent)
         ev.update({
-            'step': 3,
+            'step': 2 if event == 'dispatch_run' else 3,   # first run = 2c; a resume = Step 3 fix
             'repo': os.path.basename(f.get('repo', '') or '') or None,
             'branch': f.get('branch') or None,
             'agent': agent,
@@ -657,7 +661,8 @@ def parse_transcript(path):
         if fe:
             touched[fe] += 3
             touched_any[fe] += 3
-    skill = sorted(skills & set(STEP_OF))[0] if (skills & set(STEP_OF)) else None
+    known = skills & set(STEP_OF)
+    skill = min(known, key=lambda n: (STEP_OF[n], n)) if known else None   # lowest step wins (2 over its 2c fork)
     step = STEP_OF.get(skill)
     # A skill-bearing session is a workflow step for exactly one feature by construction, so a
     # mere reference is enough to own it — a dispatch or close-out session drives scripts and may
@@ -952,7 +957,7 @@ def cmd_backfill(argv):
                 result = 'ok' if res.startswith('ok') else ('aborted' if 'ABORT' in res else 'error')
                 ev = {'schema': SCHEMA, 'ts': ts,
                       'event': 'dispatch_run' if kind == 'Run' else 'dispatch_resume',
-                      'step': 3, 'feature': feature, 'prompt': name, 'service': service,
+                      'step': 2 if kind == 'Run' else 3, 'feature': feature, 'prompt': name, 'service': service,
                       'branch': branch, 'agent': agent, 'tier': None,
                       'model': model, 'run_id': run_id,
                       'session_id': r['session_id'] or re.sub(r'^`|`$', '', rows.get('Session ID', '')) or None,
@@ -1171,30 +1176,40 @@ class Stats:
         return h, d
 
     def by_step(self):
-        out = collections.defaultdict(lambda: {'n': 0, 'runs': 0, 'models': collections.Counter(), 'cost': 0.0})
+        """step -> hub sessions (n, models, cost) and the headless runs launched from that step
+        (runs, run_models): first runs belong to 2c, resumes to Step 3. The two model counters stay
+        apart because the policy tier applies to the hub session, never to a run (each prompt names
+        its own tier)."""
+        out = collections.defaultdict(lambda: {'n': 0, 'runs': 0, 'models': collections.Counter(),
+                                               'run_models': collections.Counter(), 'cost': 0.0})
         for e in self.hub:
             s = e.get('step')
             r = out[s]
             r['n'] += 1
-            r['runs'] = r.get('runs', 0)
             r['cost'] += e.get('cost_usd') or 0.0
             for m in (e.get('models') or {}):
                 r['models'][m] += 1
-        for e in self.first_runs + self.resumes:
-            r = out[3]
-            r['models'][run_model(e) or 'unknown'] += 1
-            r['runs'] = r.get('runs', 0) + 1
+        for e in self.first_runs:
+            out[2]['run_models'][run_model(e) or 'unknown'] += 1
+            out[2]['runs'] += 1
+        for e in self.resumes:
+            out[3]['run_models'][run_model(e) or 'unknown'] += 1
+            out[3]['runs'] += 1
         return out
 
     # -- per-step breakdown
-    BUCKETS = [('1', '1 design'), ('2', '2 cascade & prompt'), ('3h', '3 dispatch (hub)'),
-               ('3r', '3 headless runs'), ('4', '4 close-loop'), ('?', 'unattributed')]
+    BUCKETS = [('1', '1 design'), ('2', '2 cascade+prompt+dispatch'), ('2r', '2c headless runs'),
+               ('3h', '3 verify & fix (hub)'), ('3r', '3 fix runs (resume)'), ('4', '4 close-loop'),
+               ('?', 'unattributed')]
 
     @staticmethod
     def bucket_of(e):
-        """Which step bucket an event belongs to. Step 3 splits in two: the hub session that
-        drives the dispatcher, and the headless runs it launches — they are different money."""
-        if e.get('event') in ('dispatch_run', 'dispatch_resume'):
+        """Which step bucket an event belongs to. The headless runs are kept apart from the hub
+        sessions that launch them — they are different money: a first run is 2c, a resume is a
+        Step 3 fix."""
+        if e.get('event') == 'dispatch_run':
+            return '2r'
+        if e.get('event') == 'dispatch_resume':
             return '3r'
         if e.get('event') != 'hub_session':
             return None
@@ -1451,16 +1466,18 @@ def cmd_report(argv):
     bs = st.by_step()
     if bs:
         print('\nMODEL USE BY STEP (policy conformance)')
-        print('  %-22s %-10s %5s  %-40s %s' % ('step', 'policy', 'units', 'actual', 'off-policy'))
+        print('  %-28s %-10s %5s  %-40s %-10s %5s  %s'
+              % ('step', 'policy', 'hub', 'actual (hub)', 'off-policy', 'runs', 'run models'))
         for s in sorted(bs, key=lambda x: (x is None, x)):
             r = bs[s]
             name = STEP_NAME.get(s, 'unattributed')
             pol = POLICY_TIER.get(s, '—') if s is not None else '—'
             actual = ', '.join('%s (%d)' % (show_model(m), n) for m, n in r['models'].most_common(3))
+            runm = ', '.join('%s (%d)' % (show_model(m), n) for m, n in r['run_models'].most_common(3))
             off = off_policy(s, r['models'])
-            print('  %-22s %-10s %5d  %-40s %s'
+            print('  %-28s %-10s %5d  %-40s %-10s %5s  %s'
                   % ('%s %s' % (s if s is not None else '?', name), pol,
-                     r['runs'] if s == 3 else r['n'], actual[:40], off if off else '0'))
+                     r['n'], actual[:40], off if off else '0', r['runs'] or '—', runm[:40]))
 
     fp = st.failure_patterns()
     if fp:
@@ -1488,9 +1505,10 @@ def tier_of_model(model):
 
 
 def off_policy(step, models):
-    """Hub sessions that ran a model above the step's policy tier. Step 3 dispatch is excluded:
-    each prompt names its own tier, so there is no single policy to violate."""
-    if step is None or step == 3:
+    """Hub sessions that ran a model above the step's policy tier. Only hub-session models are
+    passed in: a headless run names its own tier in the prompt header, so it has no policy to
+    violate (by_step keeps them in run_models)."""
+    if step is None:
         return 0
     want = POLICY_TIER.get(step)
     if not want:
@@ -1732,8 +1750,8 @@ def cmd_render(argv):
     if sts:
         A('## API-list value by step')
         A('')
-        A('Step 3 is split in two, because they are different usage: the **hub session** that drives '
-          'the dispatcher, and the **headless runs** it launches. Only the second is implementation.')
+        A('The headless runs have their own rows (2c first runs, Step 3 resumes), because they are '
+          'different usage from the hub sessions that launch them. Only those rows are implementation.')
         A('')
         A('| Step | n | Value | Share | In | Out | Cache read | Cache write | Median duration |')
         A('|---|---:|---:|---:|---:|---:|---:|---:|---:|')
@@ -1766,18 +1784,19 @@ def cmd_render(argv):
           'hub recording began has no step breakdown to give, and a row of dispatch-only numbers '
           'would read as though the other steps were free.')
         A('')
-        A('| # | Feature | 1 design | 2 cascade | 3 dispatch (hub) | 3 runs | 4 close | Total |')
-        A('|---|---------|---:|---:|---:|---:|---:|---:|')
+        A('| # | Feature | 1 design | 2 cascade+dispatch (hub) | 2c runs | 3 fix (hub) | 3 fix runs | 4 close | Total |')
+        A('|---|---------|---:|---:|---:|---:|---:|---:|---:|')
         for fe in newest_first(full, st, numbers):
             row = mx[fe]
             tsum = sum(v for v in row.values() if isinstance(v, float))
             n = num_for(fe, numbers)
-            A('| %s | %s | %s | %s | %s | %s | %s | **%s** |'
-              % (n if n else '—', fe, cell(row.get('1')), cell(row.get('2')), cell(row.get('3h')),
-                 cell(row.get('3r')), cell(row.get('4')), money(tsum)))
+            A('| %s | %s | %s | %s | %s | %s | %s | %s | **%s** |'
+              % (n if n else '—', fe, cell(row.get('1')), cell(row.get('2')), cell(row.get('2r')),
+                 cell(row.get('3h')), cell(row.get('3r')), cell(row.get('4')), money(tsum)))
         A('')
-        hub_only = sum(v for fe in full for k, v in mx[fe].items() if k != '3r' and isinstance(v, float))
-        runs_only = sum(v for fe in full for k, v in mx[fe].items() if k == '3r' and isinstance(v, float))
+        RUN_BUCKETS = ('2r', '3r')
+        hub_only = sum(v for fe in full for k, v in mx[fe].items() if k not in RUN_BUCKETS and isinstance(v, float))
+        runs_only = sum(v for fe in full for k, v in mx[fe].items() if k in RUN_BUCKETS and isinstance(v, float))
         if runs_only:
             A('Across these features the hub uses **%.0fx** the API-list value of the implementation '
               'runs (%s vs %s). A metrics system instrumenting only the dispatcher would measure the '
@@ -1791,20 +1810,21 @@ def cmd_render(argv):
         A('## Model use by step (policy conformance)')
         A('')
         A('The tier policy in `WORKFLOW.md` is the framework\'s main usage lever. This table is the '
-          'only place it is actually checked. Step 3 has no single policy tier — each prompt names '
-          'its own — so it is never counted off-policy.')
+          'only place it is actually checked. Headless runs (launched by 2c, resumed in Step 3) are '
+          'listed next to their step but never counted off-policy: each prompt names its own tier.')
         A('')
-        A('| Step | Policy tier | Sessions (Step 3: runs) | Actual models | Off-policy |')
-        A('|---|---|---:|---|---:|')
+        A('| Step | Policy tier | Hub sessions | Actual models (hub) | Off-policy | Headless runs | Run models |')
+        A('|---|---|---:|---|---:|---:|---|')
         for s in sorted(bs, key=lambda x: (x is None, x)):
             r = bs[s]
             actual = ', '.join('`%s` (%d)' % (show_model(m), n) for m, n in r['models'].most_common(4))
+            runm = ', '.join('`%s` (%d)' % (show_model(m), n) for m, n in r['run_models'].most_common(4))
             off = off_policy(s, r['models'])
-            A('| %s %s | %s | %d | %s | %s |'
+            A('| %s %s | %s | %d | %s | %s | %s | %s |'
               % (s if s is not None else '?', STEP_NAME.get(s, 'unattributed'),
                  POLICY_TIER.get(s, '—') if s is not None else '—',
-                 r['runs'] if s == 3 else r['n'], actual or '—',
-                 ('**%d**' % off) if off else '0'))
+                 r['n'], actual or '—', ('**%d**' % off) if off else '0',
+                 r['runs'] if r['runs'] else '—', runm or '—'))
         A('')
 
     if any(is_alias(m) for _s in bs for m in bs[_s]['models']):

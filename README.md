@@ -22,7 +22,7 @@ What sets it apart from other spec-driven approaches: a written determinism cont
 |---|---|
 | `scripts/bootstrap.sh` | Discovers your repos, detects their stacks and your installed agent CLI, writes `spechub.conf`, installs dependencies, extracts one deterministic **fact sheet** per service |
 | `bootstrap-specs` skill | Writes one spec per service (parallel writers), the architecture overview, `CONVENTIONS.md`, `STATUS.md` and the canonical repo instruction files — from the fact sheets only |
-| `WORKFLOW.md` + 3 more skills | The feature loop: design (Advanced) → `cascade-and-prompt` (Standard) → `dispatch-prompts` → `close-loop` |
+| `WORKFLOW.md` + 3 more skills | The feature loop: design (Advanced) → `implement-feature` (Standard; cascade, prompts, dispatch) → verify by hand (`dispatch-prompts` for fixes) → `close-loop` |
 | `scripts/dispatch.sh` | Runs each prompt as a detached headless session of your agent CLI in its own worktree, in parallel; records every run in the prompt file; merges verified branches and cleans up |
 | `scripts/stack.sh` | Starts/stops every service in `spechub.conf`, from the main checkout or from a feature worktree |
 | `scripts/changelog.sh` | The only way the changelog is written — one ≤ 900-char entry per feature |
@@ -79,13 +79,15 @@ git add -A && git commit -m "spec hub: bootstrap"                       # commit
 Step  Who                  Run                                  Result
 1.    agent (Advanced)     design Features/FEATURE-{name}.md    the feature file (WORKFLOW.md Step 1); the session first posts
                                                                 scripts/lock.sh intend — who designs against which spec, blocks nobody
-2.    agent (Standard)     cascade-and-prompt {name}            spec edits + Prompts/PROMPT-{service}-{name}.md
-3.    agent (Standard)     dispatch-prompts                     headless sessions in worktrees; services restart from them
-      you                  scripts/dispatch.sh verify <prompt>  after checking the running services by hand
+2.    agent (Standard)     implement-feature {name}             spec edits + Prompts/PROMPT-{service}-{name}.md, then the
+                                                                pre-dispatch gate and headless sessions in worktrees (forked);
+                                                                services restart from the worktrees
+3.    you                  verify the running services          in implementation order; a rejected prompt is fixed with
+      agent (Standard)     dispatch-prompts                     scripts/dispatch.sh verify --fail + resume
 4.    agent (Standard)     close-loop {name}                    merge, reconcile specs, STATUS, CHANGELOG, archive
 ```
 
-In Claude Code the skills are slash commands (`/cascade-and-prompt`); in Copilot and Codex they are discovered from the symlinked skill folders; anywhere else, open the skill file and follow it. `scripts/dispatch.sh status` is the board at any time.
+In Claude Code the skills are slash commands (`/implement-feature`); in Copilot and Codex they are discovered from the symlinked skill folders; anywhere else, open the skill file and follow it. `scripts/dispatch.sh status` is the board at any time.
 
 ## How the spec generation stays repeatable
 
@@ -119,7 +121,7 @@ repo-instructions/                  canonical AGENTS.md for each service repo
 templates/                          fixed shapes of every document
 bootstrap/facts/                    generated fact sheets, one per service
 archive/                            rolled changelog entries and old material — not a source of truth
-skills/                             bootstrap-specs, cascade-and-prompt, dispatch-prompts, close-loop
+skills/                             bootstrap-specs, implement-feature, dispatch-prompts, close-loop
                                     (symlinked from .claude/skills, .github/skills, .codex/skills)
 scripts/                            bootstrap.sh, stack.sh, dispatch.sh, changelog.sh, status.sh, lock.sh, instance.sh, metrics.sh, models.sh
 .claude/                            settings.json, agents/{spec-writer,hub-ops}.md
