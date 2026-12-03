@@ -25,7 +25,8 @@ SCHEMA = 1
 # used both skills is attributed to the lowest step among them, i.e. step 2. A session that used only
 # dispatch-prompts is a Step 3 verify-and-fix session (verify --fail, resume). The Step 2 skill was
 # named cascade-and-prompt until 2026-11; older transcripts still carry that name, so both map.
-STEP_OF = {'bootstrap-specs': 0, 'implement-feature': 2, 'cascade-and-prompt': 2, 'dispatch-prompts': 3, 'close-loop': 4}
+# import-design is the design session bringing its approved canvas into the feature — still Step 1.
+STEP_OF = {'bootstrap-specs': 0, 'import-design': 1, 'implement-feature': 2, 'cascade-and-prompt': 2, 'dispatch-prompts': 3, 'close-loop': 4}
 STEP_NAME = {0: 'bootstrap', 1: 'design', 2: 'cascade, prompt & dispatch', 3: 'verify & fix', 4: 'close-loop'}
 POLICY_TIER = {0: 'Standard', 1: 'Advanced', 2: 'Standard', 3: 'Standard', 4: 'Standard'}
 TOKEN_KEYS = ('in', 'out', 'cache_read', 'cache_write_5m', 'cache_write_1h', 'thinking')
@@ -242,8 +243,9 @@ def known_features():
     # its prompts) — hence the recursive patterns.
     for pat in ('Prompts/PROMPT-*.md', 'Features/Implemented/**/PROMPT-*.md',
                 'Features/FEATURE-*.md', 'Features/Implemented/**/FEATURE-*.md',
-                'Features/Staled/FEATURE-*.md', 'Features/BUG-*.md',
-                'Features/Implemented/**/BUG-*.md', 'Features/Staled/BUG-*.md'):
+                'Features/Staled/FEATURE-*.md', 'Features/Superseded/FEATURE-*.md', 'Features/BUG-*.md',
+                'Features/Implemented/**/BUG-*.md', 'Features/Staled/BUG-*.md',
+                'Features/Superseded/BUG-*.md'):
         for f in glob.glob(os.path.join(HUB, pat), recursive=True):
             fe = feature_of(f)
             if fe:
@@ -427,11 +429,23 @@ def parse_run_json(path, agent):
     return out
 
 
+# The headless sessions the dispatcher starts: an implementing run, a resume of it, a design review, an
+# agent check (staged program runner).
+RUN_EVENTS = ('dispatch_run', 'dispatch_resume', 'dispatch_review', 'dispatch_check')
+
+
+def automatic(e):
+    """A session the 2c design review started by itself — the review, or the fix it asked the
+    implementing session for (a resume with cause 'review'). Not a human rejection."""
+    return e.get('event') in ('dispatch_review', 'dispatch_check') or \
+        (e.get('event') == 'dispatch_resume' and e.get('cause') in ('review', 'check'))
+
+
 def cmd_emit(argv):
     if not argv:
         die('usage: metrics.sh emit <event> [flags]')
     event, f = argv[0], flags(argv[1:])
-    if event not in ('dispatch_run', 'dispatch_resume', 'verify', 'merge'):
+    if event not in ('dispatch_run', 'dispatch_resume', 'dispatch_review', 'dispatch_check', 'verify', 'merge'):
         die('unknown event %r' % event)
 
     prompt_path = f.get('prompt', '')
@@ -443,11 +457,15 @@ def cmd_emit(argv):
           'prompt': prompt,
           'service': f.get('service') or service_of(prompt_path)}
 
-    if event in ('dispatch_run', 'dispatch_resume'):
+    if event in RUN_EVENTS:
         agent = f.get('agent', 'claude')
         r = parse_run_json(f.get('json'), agent)
+        # A run "attempt" counts implementing sessions; a design review counts reviews.
+        same = (event,) if event in ('dispatch_review', 'dispatch_check') else ('dispatch_run', 'dispatch_resume')
         ev.update({
-            'step': 2 if event == 'dispatch_run' else 3,   # first run = 2c; a resume = Step 3 fix
+            # first run = 2c; a human-requested resume = Step 3 fix; a design review and the fix it
+            # asks for (cause 'review') are still 2c — nobody has looked at the work yet
+            'step': 3 if event == 'dispatch_resume' and f.get('cause') not in ('review', 'check') else 2,
             'repo': os.path.basename(f.get('repo', '') or '') or None,
             'branch': f.get('branch') or None,
             'agent': agent,
@@ -467,8 +485,14 @@ def cmd_emit(argv):
             'commits': as_int(f.get('commits')),
             'diagnosis': f.get('diagnosis') or None,
             'attempt': 1 + sum(1 for e in prior if e.get('prompt') == prompt
-                               and e.get('event') in ('dispatch_run', 'dispatch_resume')),
+                               and e.get('event') in same),
         })
+        if f.get('cause'):
+            ev['cause'] = f['cause']
+        if event == 'dispatch_review':
+            ev['mismatches'] = as_int(f.get('mismatches'))
+        if event == 'dispatch_check':
+            ev['findings'] = as_int(f.get('findings'))
     elif event == 'verify':
         res = f.get('result', 'pass')
         ev.update({'step': 3, 'result': res, 'by': f.get('by') or None,
@@ -670,6 +694,12 @@ def parse_transcript(path):
     # never write the prompt file itself. Without a skill, require a WRITE: any session poking
     # around the hub reads these files, and reads must not bill it to whatever it looked at.
     pool = (touched_any or touched or mentioned) if skill else touched
+    # A slug with no file on disk is a name the session used and then dropped — a design that
+    # posted its intent under one name and wrote the feature file under another. When the session
+    # also touched a feature that does exist, that one owns it, or the dropped name shows as a
+    # phantom feature that never closes.
+    real = collections.Counter({fe: n for fe, n in pool.items() if fe in KNOWN_FEATURES})
+    pool = real or pool
     feature = pool.most_common(1)[0][0] if pool else None
     # Step 1 design is the one step with no skill, so it can only be recognised by what it does:
     # write the feature file itself. Merely mentioning a feature is not enough — this workspace's
@@ -739,7 +769,7 @@ def fill_runs(evs):
     result and diagnosis stand. Returns how many rows changed."""
     n = 0
     for e in evs:
-        if e.get('event') not in ('dispatch_run', 'dispatch_resume') or not e.get('run_id'):
+        if e.get('event') not in RUN_EVENTS or not e.get('run_id'):
             continue
         if e.get('cost_usd') is not None and e.get('models'):
             continue
@@ -1079,7 +1109,7 @@ def at_todays_prices(e):
     CLI's reported figure moves to 'cost_reported' (selftest and the reprice note compare the two).
     A copy, never the stored row: the ledger keeps what the CLI reported. A run with no per-model
     usage, or one using an unpriced model, keeps its reported cost and says so in 'cost_view'."""
-    if e.get('event') not in ('dispatch_run', 'dispatch_resume') or e.get('cost_basis') != 'reported':
+    if e.get('event') not in RUN_EVENTS or e.get('cost_basis') != 'reported':
         return e
     rp = sum_models(e.get('models')) if e.get('models') else None
     v = dict(e)
@@ -1096,9 +1126,14 @@ class Stats:
     def __init__(self, evs):
         evs = [at_todays_prices(e) for e in evs]
         self.evs = evs
-        self.runs = [e for e in evs if e.get('event') in ('dispatch_run', 'dispatch_resume')]
+        # Every headless session: implementing runs, resumes and design reviews. `resumes` is the
+        # friction count — fixes a human asked for; the fixes a design review asked for before
+        # anyone looked (cause 'review') and the reviews themselves are kept apart.
+        self.runs = [e for e in evs if e.get('event') in RUN_EVENTS]
         self.first_runs = [e for e in evs if e.get('event') == 'dispatch_run']
-        self.resumes = [e for e in evs if e.get('event') == 'dispatch_resume']
+        self.resumes = [e for e in evs if e.get('event') == 'dispatch_resume' and e.get('cause') != 'review']
+        self.reviews = [e for e in evs if e.get('event') == 'dispatch_review']
+        self.review_fixes = [e for e in evs if e.get('event') == 'dispatch_resume' and e.get('cause') == 'review']
         self.verifies = [e for e in evs if e.get('event') == 'verify']
         self.merges = [e for e in evs if e.get('event') == 'merge']
         self.hub = [e for e in evs if e.get('event') == 'hub_session']
@@ -1119,11 +1154,12 @@ class Stats:
         return pct(len(ok), len(firsts)), len(ok), len(firsts)
 
     def first_pass(self):
-        """Prompts dispatched once, never resumed, and verified on the first look."""
+        """Prompts dispatched once, never resumed by a human, and verified on the first look. The
+        automatic design review and the fix it asks for happen before that look and do not count."""
         prompts = {e['prompt'] for e in self.first_runs if e.get('prompt')}
         good = 0
         for p in prompts:
-            runs = [e for e in self.runs if e.get('prompt') == p]
+            runs = [e for e in self.runs if e.get('prompt') == p and not automatic(e)]
             if len(runs) != 1 or runs[0].get('result') != 'ok':
                 continue
             vs = [e for e in self.verifies if e.get('prompt') == p]
@@ -1153,7 +1189,8 @@ class Stats:
                 # but flag it so the view can mark it incomplete rather than pretending.
                 'total': None if (h_na and d_na) else (h + d),
                 'partial': h_na or d_na,
-                'runs': len(run), 'resumes': sum(1 for e in run if e['event'] == 'dispatch_resume'),
+                'runs': len(run),
+                'resumes': sum(1 for e in run if e['event'] == 'dispatch_resume' and e.get('cause') != 'review'),
                 'sessions': len(hub),
                 'verify_attempts': len([e for e in self.verifies if e.get('feature') == feature])}
 
@@ -1196,6 +1233,9 @@ class Stats:
         for e in self.resumes:
             out[3]['run_models'][run_model(e) or 'unknown'] += 1
             out[3]['runs'] += 1
+        for e in self.reviews + self.review_fixes:
+            out[2]['run_models'][run_model(e) or 'unknown'] += 1
+            out[2]['runs'] += 1
         return out
 
     # -- per-step breakdown
@@ -1208,7 +1248,7 @@ class Stats:
         """Which step bucket an event belongs to. The headless runs are kept apart from the hub
         sessions that launch them — they are different money: a first run is 2c, a resume is a
         Step 3 fix."""
-        if e.get('event') == 'dispatch_run':
+        if e.get('event') == 'dispatch_run' or automatic(e):
             return '2r'
         if e.get('event') == 'dispatch_resume':
             return '3r'
@@ -1551,7 +1591,7 @@ def title_slug(slug):
     "Backends log credentials"), but its H1 carries the same words as the row."""
     if slug not in _TITLE_SLUGS:
         _TITLE_SLUGS[slug] = None
-        for d in ('', 'Implemented/**', 'Staled'):
+        for d in ('', 'Implemented/**', 'Staled', 'Superseded'):
             for kind in ('FEATURE', 'BUG'):
                 found = glob.glob(os.path.join(HUB, 'Features', d, '%s-%s.md' % (kind, slug)),
                                   recursive=True)

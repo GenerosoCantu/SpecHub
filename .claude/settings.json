@@ -36,7 +36,9 @@
       "Bash(scripts/metrics.sh render)",
       "Bash(scripts/metrics.sh selftest)",
       "Bash(scripts/metrics.sh backfill)",
-      "Bash(scripts/models.sh check)"
+      "Bash(scripts/models.sh check)",
+      "Bash(scripts/program.sh status *)",
+      "Bash(scripts/program.sh run *)"
     ]
   },
   "hooks": {

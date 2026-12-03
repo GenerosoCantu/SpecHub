@@ -12,6 +12,7 @@
   shared shapes) and one `{module}.md` per module (Data Models + Endpoints/Views of
   that module); `NN-{service}.md` becomes the index (templates/SPEC-INDEX-TEMPLATE.md).
   The module file set is `scripts/bootstrap.sh plan --manifest`, exactly — one file
+  per entry of `SPEC_MODULES_<service>` in spechub.conf when it is set, otherwise one
   per row of fact sheet §4, named by its "Module file" column. Never fold two
   modules into one file, never drop one for being "shared" or "not a real module",
   never add one the manifest does not list.

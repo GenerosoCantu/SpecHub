@@ -11,6 +11,8 @@
 #   scripts/bootstrap.sh facts [<service>...]     (re)write bootstrap/facts/<service>.md for every service in spechub.conf
 #   scripts/bootstrap.sh plan [--manifest]        print the spec plan: number, service, spec file, module count, split?
 #                                                 --manifest prints the exact file list each writer must produce
+#                                                 (modules: SPEC_MODULES_<service> in spechub.conf when set — which
+#                                                 also makes the service split — else fact sheet §4)
 #   scripts/bootstrap.sh services                 refresh the services table in AGENTS.md from spechub.conf
 #   scripts/bootstrap.sh install [<service>...]   run each service's install command (same as scripts/stack.sh install)
 #
@@ -343,6 +345,7 @@ EOF
     printf '# Parent directory of the service repos; relative `dir` entries resolve against it. Kept relative to\n# this hub folder so every clone works unchanged; a checkout laid out differently sets SPECHUB_REPOS_ROOT\n# in the environment or REPOS_ROOT in its gitignored spechub.local.conf. Never commit an absolute path here.\nREPOS_ROOT="${SPECHUB_REPOS_ROOT:-%s}"\n\n' "$(rel_from_hub "$root")"
     printf '# Gitignored files copied from each main checkout into its worktrees (glob patterns).\nWORKTREE_COPY_FILES=".env .env.* application-local.properties"\n\n'
     printf '# Dependency directories linked from the main checkout into worktrees (DISPATCH_DEPS=install reinstalls instead).\nWORKTREE_LINK_DIRS="node_modules .venv vendor"\n\n'
+    printf '# Spec modules of a service whose source layers are not domains (e.g. a frontend split by page group):\n# SPEC_MODULES_<service>="a b c" (non-alphanumerics in the name become _) is the module file set of\n# `plan --manifest` and makes that service split; unset, the modules come from fact sheet section 4.\n#SPEC_MODULES_my_service=""\n\n'
     printf '# name|dir|start command|port|label|group|install command   (group: static | backend | frontend)\n'
     printf '# Order = spec numbering (01-, 02-, …) used by Step 0 (bootstrap-specs).\nSERVICES="\n%s\n"\n' "$ordered"
   } > "$CONF"
@@ -728,8 +731,20 @@ cmd_facts() {
 # (not just the count) is what makes the file set checkable: a writer that folds two modules away
 # — one run dropped `common` and `schemas` from a service and with them that service's only field
 # tables — now fails the manifest check in the skill instead of shipping a silently shorter spec.
+#
+# A service whose source layers are not domains (a frontend split into components/pages/store/…)
+# can name its modules instead: SPEC_MODULES_<service>="a b c" in spechub.conf (or spechub.local.conf),
+# service name with every non-alphanumeric character turned into "_". When set, that list is the file
+# set, it replaces the fact-sheet modules, and it makes the service split whatever the threshold.
+conf_modules() {  # conf_modules <service> → the SPEC_MODULES_<service> value, empty when unset
+  local var; var="SPEC_MODULES_$(printf '%s' "$1" | sed 's/[^A-Za-z0-9]/_/g')"
+  printf '%s' "${!var:-}"
+}
+
 manifest_modules() {  # manifest_modules <service> → module file base names, one per line
-  local name="$1" sheet="$FACTS_DIR/$name.md"
+  local name="$1" sheet="$FACTS_DIR/$name.md" list
+  list="$(conf_modules "$name")"
+  if [ -n "${list// /}" ]; then printf '%s\n' $list | sort -u; return 0; fi
   [ -f "$sheet" ] || return 0
   sed -n '/^## 4\. Source Modules/,/^Module count:/p' "$sheet" \
     | sed -nE 's/^\| `[^`]+` \| `([^`]+)\.md` \|.*/\1/p' | sort
@@ -744,8 +759,13 @@ cmd_plan() {
   fi
   spec_rows | while IFS='|' read -r nn name dir label group spec; do
     [ "$spec" = "-" ] && continue
-    local mods="?" shape="single file" split=0
-    if [ -f "$FACTS_DIR/$name.md" ]; then
+    local mods="?" shape="single file" split=0 list
+    list="$(conf_modules "$name")"
+    if [ -n "${list// /}" ]; then
+      mods="$(manifest_modules "$name" | wc -l | tr -d ' ')"
+      split=1
+      shape="split: index + ${spec%.md}/ (00-core.md, 01-conventions.md, one file per SPEC_MODULES_ entry in spechub.conf)"
+    elif [ -f "$FACTS_DIR/$name.md" ]; then
       mods="$(sed -n 's/^Module count: //p' "$FACTS_DIR/$name.md" | head -1)"
       if [ "${mods:-0}" -gt "$SPLIT_THRESHOLD" ] 2>/dev/null; then
         split=1
@@ -767,7 +787,7 @@ cmd_plan() {
     printf '  repo-instructions/%s.md\n\n' "$name"
   done
   if [ "$manifest" = 0 ]; then
-    printf '\nSplit threshold: more than %s source modules (SPECHUB_SPLIT_THRESHOLD). Numbering follows spechub.conf order.\n' "$SPLIT_THRESHOLD"
+    printf '\nSplit threshold: more than %s source modules (SPECHUB_SPLIT_THRESHOLD), or a SPEC_MODULES_<service> list in spechub.conf. Numbering follows spechub.conf order.\n' "$SPLIT_THRESHOLD"
     printf 'Exact file list per service: scripts/bootstrap.sh plan --manifest\n'
   fi
 }

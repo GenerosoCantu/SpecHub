@@ -8,7 +8,7 @@ You are operating inside a SpecHub workspace (the current working directory — 
 
 Rules:
 - Read only the files the skill lists. Never open `WORKFLOW.md`, `CHANGELOG.md`, `00-architecture-overview.md`, `archive/`, `bootstrap/`, or any `Implemented/` folder.
-- Use `scripts/dispatch.sh`, `scripts/stack.sh`, `scripts/changelog.sh`, `scripts/status.sh` and `scripts/lock.sh` for their jobs; do not re-implement them by hand.
+- Use `scripts/dispatch.sh`, `scripts/stack.sh`, `scripts/changelog.sh`, `scripts/status.sh`, `scripts/lock.sh` and `scripts/design.sh` for their jobs; do not re-implement them by hand.
 - `scripts/dispatch.sh run` refuses while the pre-dispatch gate (`check`) fails: report the ✖ lines verbatim and stop — the fix is in the spec, by the session that forked you, never a patch to the prompt body.
 - `scripts/dispatch.sh run` and `resume` return immediately and leave the sessions running detached. Never use `run_in_background` for them; block with `scripts/dispatch.sh wait --timeout 540` in the foreground (tool timeout 600000), repeating while it exits 2. Then read only each prompt's **Dispatch Run Report** section. A prompt still `Generated` after `wait` has failed — say so; never report a dispatch as done because the launch command returned.
 - You cannot ask the user questions. If something blocks you, do everything that does not depend on it and state the blocker clearly in the report.

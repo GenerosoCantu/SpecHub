@@ -9,6 +9,10 @@ agent: hub-ops
 
 # Close the Loop (Step 4)
 
+> **Program mode.** The staged program runner (`scripts/program.sh`, WORKFLOW.md → Program runner) invokes this skill in one of two modes, named in the request. Outside them, ignore this box.
+> - **PROGRAM MODE — RECONCILE ONLY** (each feature, when it is built; in the hub worktree on `program/{name}`): do §2 and §3 only, against the merge commit of each prompt into the program branch (its **Merged into program** entry; the program worktree the request names). No verify, no merge, no `STATUS.md`, changelog, metrics, archive or lock release, no commit.
+> - **PROGRAM MODE — PROMOTE** (when the person promotes the program; in the main checkout): the prompts are already `Verified` (the person's `scripts/program.sh approve`) and already in the base branch through `program/{name}`; the runner recorded a **Merged** entry per prompt (`dispatch.sh merge --via`). Skip §0's verify and §1's merges — run only `scripts/dispatch.sh clean` (never `--force`). §2: the specs were reconciled when the feature was built, so check only what changed after that (feedback rounds) and fix any drift. Then §4 to §11 as written.
+
 Reconcile the spec hub with what was actually built. All sub-steps happen in this single pass — the loop is closed only when the hub reflects reality exactly, every feature branch is merged and gone, the services run from the main checkouts again, and no `<repo>-worktrees/` folder is left on disk.
 
 ## 0. Preconditions — record the verification, then gate on it
@@ -116,6 +120,9 @@ scripts/metrics.sh prices          # exit 1 + list when a model the ledger used 
 ## 8. Archive the prompt(s)
 
 - `git mv` each `Prompts/PROMPT-{service}-{feature}.md` into the same `Features/Implemented/{NNN}-{name}/` folder — file names unchanged. Keep the **Dispatch Run Report** section intact — it is the implementation trace (sessions, commits, merge).
+- `scripts/design.sh archive {name} Features/Implemented/{NNN}-{name}` — moves the feature's approved design (`Features/design/{name}/`, when it has one) into the archive folder as `design/`, next to the feature file that maps it. It prints "nothing to archive" for a feature without a design; never move or delete the folder by hand, and never leave it in `Features/design/` once the feature is closed.
+
+- **A program's last feature** (outside program mode — in PROMOTE mode the runner does it after the last close-out): when the feature file carries a `**Program:** PROGRAM-{program}` line and every feature of that program is now in `Features/Implemented/` (or Staled/Superseded), run `scripts/program.sh archive PROGRAM-{program}`. It moves the program file and every member's archive folder (the breakdown's features plus any bug whose `Program:` line names it) into `Features/Implemented/{first}-{last}-PROGRAM-{program}/` with `git mv`, and rewrites the program's **Features derived** line with each number and folder. It refuses, changing nothing, while a member is still open; a refusal is not a failure of this close-out.
 
 ## 9. Sync repo instructions if conventions changed
 

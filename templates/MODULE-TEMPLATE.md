@@ -4,8 +4,9 @@
   the file set comes from the manifest, so a module with two source files yields a short file. Never
   pad one to reach a length, and never merge two modules to avoid a short file.
 
-  The file set is `scripts/bootstrap.sh plan --manifest`, exactly: one file per row of fact sheet
-  §4, named by its "Module file" column. Never fold two modules into one file, never drop one for
+  The file set is `scripts/bootstrap.sh plan --manifest`, exactly: one file per entry of
+  `SPEC_MODULES_<service>` in spechub.conf when it is set, otherwise one per row of fact sheet §4,
+  named by its "Module file" column. Never fold two modules into one file, never drop one for
   being "shared" or "not a real module", never add one the manifest does not list. The shared
   layers in fact sheet §4b are NOT modules — they are documented in `00-core.md` / `01-conventions.md`.
 

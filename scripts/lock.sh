@@ -21,7 +21,7 @@
 #                                    no spec: fail when two HELD rows share a file, here or against the last
 #                                    fetch of origin; warn on intent/hold and intent/intent overlaps, on rows
 #                                    older than LOCK_STALE_DAYS (default 14), and on rows whose feature file is
-#                                    already in Features/Implemented or Staled. With specs: fail when one is
+#                                    already in Features/Implemented, Staled or Superseded. With specs: fail when one is
 #                                    held by a feature other than --feature; warn when one is being designed.
 #   scripts/lock.sh list             print the board, refreshed from origin
 #
@@ -42,7 +42,18 @@
 
 set -euo pipefail
 HUB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-LOCKS="$HUB_DIR/LOCKS.md"
+# The coordination checkout: STATUS.md numbers and LOCKS.md rows live on the hub's MAIN checkout, never on
+# a program branch — they are pushed to the current branch's origin, and only the main branch is shared by
+# every instance. Run from a hub worktree (the staged program runner's <hub>-worktrees/program-<name>), this
+# script edits and pushes the main checkout's copy. HUB_COORD_DIR overrides the lookup.
+coord_dir() {
+  [ -n "${HUB_COORD_DIR:-}" ] && { (cd "$HUB_COORD_DIR" && pwd); return; }
+  local common; common="$(cd "$HUB_DIR" && git rev-parse --git-common-dir 2>/dev/null)" || { echo "$HUB_DIR"; return; }
+  case "$common" in /*) ;; *) common="$HUB_DIR/$common" ;; esac
+  case "$(basename "$common")" in .git) (cd "$(dirname "$common")" && pwd) ;; *) echo "$HUB_DIR" ;; esac
+}
+COORD_DIR="$(coord_dir)"
+LOCKS="$COORD_DIR/LOCKS.md"
 TEMPLATE="$HUB_DIR/templates/LOCKS-TEMPLATE.md"
 CONF="$HUB_DIR/spechub.conf"
 TRIES="${LOCK_CLAIM_TRIES:-5}"
@@ -56,7 +67,7 @@ log() { printf '[lock] %s\n' "$*" >&2; }
 die() { printf '[lock] ERROR: %s\n' "$*" >&2; exit 1; }
 usage() { sed -n '2,42p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
 
-g() { git -C "$HUB_DIR" "$@"; }
+g() { git -C "$COORD_DIR" "$@"; }
 branch() { g branch --show-current; }
 has_origin() { g remote get-url origin >/dev/null 2>&1; }
 tracked() { g ls-files --error-unmatch -- LOCKS.md >/dev/null 2>&1; }
@@ -78,7 +89,7 @@ fetch_quiet() { has_origin && [ -n "$(branch)" ] && g fetch --quiet origin "$(br
 #   remove <feature>                       "removed" / "absent"
 #   check <stale-days> [origin-file]       conflicts (held/held: exit 1), overlaps, stale and orphan lines
 #   list                                   aligned board
-board() { hub_python - "$LOCKS" "$HUB_DIR" "$@" <<'PY'
+board() { hub_python - "$LOCKS" "$COORD_DIR" "$@" <<'PY'
 import glob, io, os, re, sys
 from datetime import date
 sys.stdout.reconfigure(newline='\n')   # the shell parses this output: no \r\n from a Windows Python
@@ -194,7 +205,7 @@ elif op == 'check':
         try: age = (today - date.fromisoformat(r['since'])).days
         except ValueError: age = -1
         # Implemented/ holds one {NNN}-{name}/ folder per closed feature, so search it recursively.
-        gone = [d for d in ('Implemented', 'Staled')
+        gone = [d for d in ('Implemented', 'Staled', 'Superseded')
                 if any(glob.glob(os.path.join(HUB, 'Features', d, '**', '%s-%s.md' % (p, r['feature'])),
                                  recursive=True)
                        for p in ('FEATURE', 'BUG'))]

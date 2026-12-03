@@ -44,6 +44,19 @@ REPOS_ROOT="${SPECHUB_REPOS_ROOT:-..}"
 # Days a spec lock (LOCKS.md, scripts/lock.sh) may be held before `check` calls it stale — a reminder only.
 #LOCK_STALE_DAYS="14"
 
+# Design review (WORKFLOW.md → Design Handoff): after a prompt that carries a `Design:` header has run, a fresh
+# read-only session compares the branch with the approved boards and sends what it finds back to the
+# implementing session. "off" disables it; ROUNDS is how many fix rounds it may trigger (0 = review only);
+# MODEL_REVIEW names the reviewer's model (default: the tier of the prompt under review).
+#DESIGN_REVIEW="on"
+#DESIGN_REVIEW_ROUNDS="2"
+#MODEL_REVIEW=""
+
+# Staged program runner (scripts/program.sh run): fix rounds an agent check may trigger per feature before the
+# stage stops (default 3). The agent logins it needs (dev-only users) are never committed — they go in the
+# gitignored spechub.local.conf: AGENT_LOGINS="AGENT_ADMIN AGENT_USER@web" (each prefix with <prefix>_EMAIL /
+# <prefix>_PASSWORD; @svc,... = required only when a stage touches that service) and optionally AGENT_TEST_SCOPE.
+#PROGRAM_CHECK_ROUNDS="3"
 # Gitignored files copied from a repo's main checkout into each fresh worktree so builds,
 # tests and dev servers work there (glob patterns, space separated).
 WORKTREE_COPY_FILES=".env .env.* application-local.properties"
@@ -51,6 +64,12 @@ WORKTREE_COPY_FILES=".env .env.* application-local.properties"
 # Dependency directories linked from the main checkout into each fresh worktree instead of
 # reinstalling (only when they exist). Set DISPATCH_DEPS=install to reinstall instead.
 WORKTREE_LINK_DIRS="node_modules .venv vendor"
+
+# Spec modules of a service whose source layers are not domains (a frontend split into components/,
+# pages/, store/ … rather than by feature). SPEC_MODULES_<service>="a b c" — the service name with every
+# non-alphanumeric character turned into _ — is the module file set `scripts/bootstrap.sh plan --manifest`
+# lists, replacing the fact-sheet section 4 modules, and makes that service split whatever its module count.
+#SPEC_MODULES_web="layout home checkout account routing-seo"
 
 # One line per runnable unit:  name|dir|start command|port|label|group|install command
 #   name     short id used everywhere: service identifier in specs, prompts and scripts/stack.sh

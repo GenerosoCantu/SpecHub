@@ -24,3 +24,6 @@ Tier → model (Claude CLI defaults in `scripts/dispatch.sh`, override in `spech
 | **4g — Sync repo instructions** | Update `CONVENTIONS.md` / `repo-instructions/` and copy them into repos (only if conventions changed) | Same close-loop session | Standard (Sonnet) |
 | **4h — Release locks** | `lock.sh release --no-push` | Same close-loop session | Standard (Sonnet) |
 | **Stale a feature** | Move to `Features/Staled/`, drop `PENDING` markers, release the lock | Human decision | — |
+| **Supersede a feature** | Move to `Features/Superseded/` (note names the superseding `#NNN`), drop `PENDING` markers, release the lock | Human decision | — |
+
+**Design handoff.** A feature whose look was approved on a Claude Design canvas carries the canvas with it: Step 1 imports the board files into `Features/design/{name}/` and maps each board to its component files (`import-design` skill, `scripts/design.sh`); Step 2 re-checks the canvas version, puts the map in every frontend prompt (the gate requires it), copies the boards into each worktree as `.design/`, and runs a design review — a fresh read-only session whose findings go back to the implementing session — before you verify; Step 4 archives the folder with the feature. See `WORKFLOW.md` → Design Handoff.

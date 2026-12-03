@@ -24,6 +24,7 @@ What sets it apart from other spec-driven approaches: a written determinism cont
 | `bootstrap-specs` skill | Writes one spec per service (parallel writers), the architecture overview, `CONVENTIONS.md`, `STATUS.md` and the canonical repo instruction files — from the fact sheets only |
 | `WORKFLOW.md` + 3 more skills | The feature loop: design (Advanced) → `implement-feature` (Standard; cascade, prompts, dispatch) → verify by hand (`dispatch-prompts` for fixes) → `close-loop` |
 | `scripts/dispatch.sh` | Runs each prompt as a detached headless session of your agent CLI in its own worktree, in parallel; records every run in the prompt file; merges verified branches and cleans up |
+| `import-design` skill + `scripts/design.sh` | Design handoff: a look approved on a Claude Design canvas is pulled into the feature (`Features/design/{name}/` + a board → component map), copied into each worktree, and the result is reviewed against the boards before you verify — so a redesign is built from the design, not from a description of it |
 | `scripts/stack.sh` | Starts/stops every service in `spechub.conf`, from the main checkout or from a feature worktree |
 | `scripts/changelog.sh` | The only way the changelog is written — one ≤ 900-char entry per feature |
 | `scripts/status.sh`, `scripts/lock.sh` | Feature numbers and spec-file locks that go through origin, so several developers or instances of the stack never take the same number, see who is designing against which spec, and never cascade two features into the same spec file at once |
@@ -115,15 +116,17 @@ CHANGELOG.md                        implementation history (written only by scri
 00-architecture-overview.md         system map (generated in Step 0)
 NN-{service}.md [+ NN-{service}/]   one spec per service (split into a directory when large)
 Features/                           pending feature, bug and program designs; Implemented/{NNN}-{name}/
-                                    holds each closed feature with its prompts, Staled/ the parked designs
+                                    holds each closed feature with its prompts, Staled/ the parked designs,
+                                    Superseded/ the designs another feature replaced
 Prompts/                            active implementation prompts only
 repo-instructions/                  canonical AGENTS.md for each service repo
 templates/                          fixed shapes of every document
 bootstrap/facts/                    generated fact sheets, one per service
 archive/                            rolled changelog entries and old material — not a source of truth
-skills/                             bootstrap-specs, implement-feature, dispatch-prompts, close-loop
+skills/                             bootstrap-specs, import-design, implement-feature, dispatch-prompts,
+                                    close-loop, implement-program
                                     (symlinked from .claude/skills, .github/skills, .codex/skills)
-scripts/                            bootstrap.sh, stack.sh, dispatch.sh, changelog.sh, status.sh, lock.sh, instance.sh, metrics.sh, models.sh
+scripts/                            bootstrap.sh, stack.sh, dispatch.sh, design.sh, program.sh, changelog.sh, status.sh, lock.sh, instance.sh, metrics.sh, models.sh
 .claude/                            settings.json, agents/{spec-writer,hub-ops}.md
 .github/agents/                     Copilot wrappers for the same subagents (*.agent.md)
 ```

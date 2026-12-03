@@ -16,6 +16,13 @@ start a session while any check fails:
              prompt drifted from the spec, or the spec was never cascaded
   pending    the spec files carry at least one `<!-- PENDING: … -->` marker (feature/ branches only:
              a Class A bug prompt copies from a spec that is already right)
+  design     a prompt whose `> **Design:**` header names a feature has that feature's canvas imported
+             (Features/design/{feature}/design.json) and a `## Design Reference` section naming board
+             files the canvas really has; a frontend prompt of a feature that has an imported design
+             and no Design header fails — the look would be invented again (`> **Design:** none —
+             {reason}` declares a prompt that builds no designed view). Whether every mapped board
+             reaches a prompt is a feature-level question: `scripts/design.sh check`, which
+             `dispatch.sh check` runs after this script
 
 Usage: promptcheck.py --hub <hub-dir> [--service <id>] [--repo <path>] [--no-spec] <prompt-file>...
 Exit 0 when every prompt passes (warnings allowed), 1 when any check fails. Called by dispatch.sh,
@@ -23,11 +30,14 @@ which resolves the service and the repo path from the header; run it by hand onl
 """
 import argparse
 import glob
+import json
 import os
 import re
 import sys
 
 TIERS = ('light', 'standard', 'advanced')
+# Generated → Applied → (Agent-verified, staged program runner only) → Verified
+STATUSES = ('Generated', 'Applied', 'Agent-verified', 'Verified')
 HARD_CAP = 12 * 1024
 SOFT_CAP = 8 * 1024
 HEADER_LABELS = ('Target repo', 'Branch', 'Prerequisites', 'Status', 'Recommended model')
@@ -90,6 +100,78 @@ def sections(text):
     return out
 
 
+def service_group(hub, service):
+    """The group column (static | backend | frontend) of the service's spechub.conf row, or ''."""
+    if not service:
+        return ''
+    try:
+        with open(os.path.join(hub, 'spechub.conf'), encoding='utf-8') as fh:
+            conf = fh.read()
+    except OSError:
+        return ''
+    m = re.search(r'^%s\|[^|\n]*\|[^|\n]*\|[^|\n]*\|[^|\n]*\|\s*([a-z]+)\s*\|' % re.escape(service), conf, re.M)
+    return m.group(1) if m else ''
+
+
+def design_of_prompt(path, hub, service):
+    """The imported design this prompt's feature has, from the file name: PROMPT-{service}-{feature}.md,
+    or PROMPT-{service}-{feature}-{part}.md when a feature has several prompts on one service."""
+    name = re.sub(r'\.md$', '', os.path.basename(path))
+    rest = name[len('PROMPT-%s-' % service):] if service and name.startswith('PROMPT-%s-' % service) else None
+    best = ''
+    for man in glob.glob(os.path.join(hub, 'Features', 'design', '*', 'design.json')):
+        f = os.path.basename(os.path.dirname(man))
+        hit = (rest == f or rest.startswith(f + '-')) if rest is not None else name.endswith('-' + f)
+        if hit and len(f) > len(best):
+            best = f
+    return best
+
+
+def check_design(rep, text, path, hub, service):
+    raw = header_field(text, 'Design')
+    name = (raw or '').split()[:1]
+    name = name[0] if name else ''
+    if not name:
+        f = design_of_prompt(path, hub, service)
+        if f and service_group(hub, service) == 'frontend':
+            rep.fail('feature `%s` has an approved design (Features/design/%s/) but this frontend prompt has no '
+                     '`> **Design:** %s` header line and no `## Design Reference` section — add both, or '
+                     '`> **Design:** none — {reason}` when it builds no designed view' % (f, f, f))
+        return
+    if name.lower() == 'none':
+        if len((raw or '').split()) < 2:
+            rep.warn('`> **Design:** none` gives no reason')
+        else:
+            rep.ok('no design for this prompt (declared)')
+        return
+    man_path = os.path.join(hub, 'Features', 'design', name, 'design.json')
+    if not os.path.isfile(man_path):
+        rep.fail('Design `%s` is not imported (Features/design/%s/design.json is missing) — import the canvas first'
+                 % (name, name))
+        return
+    with open(man_path, encoding='utf-8') as fh:
+        man = json.load(fh)
+    known = {f['path'] for f in man.get('files', [])}
+    ref = None
+    for head, lines in sections(text):
+        if 'design reference' in head.lower():
+            ref = '\n'.join(lines)
+    if ref is None:
+        rep.fail('Design `%s` is named in the header but the prompt has no `## Design Reference` section' % name)
+        return
+    named = sorted(set(re.findall(r'[\w./-]+\.dc\.html', ref)))
+    named = [n[len('.design/'):] if n.startswith('.design/') else n for n in named]
+    unknown = [n for n in named if n not in known]
+    if not named:
+        rep.fail('the Design Reference names no board file (`*.dc.html`) — copy the rows of the feature file\'s Design Map')
+    elif unknown:
+        rep.fail('the Design Reference names file(s) the imported canvas does not have: %s'
+                 % ', '.join('`%s`' % u for u in unknown))
+    else:
+        rep.ok('design `%s`: %d board file(s) referenced, all imported (version %s)'
+               % (name, len(named), man.get('version') or '?'))
+
+
 def check_prompt(path, hub, service, repo, no_spec):
     rep = Report(os.path.basename(path))
     try:
@@ -105,7 +187,9 @@ def check_prompt(path, hub, service, repo, no_spec):
         rep.fail('dispatch header missing: %s' % ', '.join('`> **%s:**`' % l for l in missing))
     status = (header_field(text, 'Status') or '').split()[:1]
     status = status[0] if status else ''
-    if status and status != 'Generated':
+    if status and status not in STATUSES:
+        rep.fail('Status `%s` is not one of %s' % (status, ', '.join(STATUSES)))
+    elif status and status != 'Generated':
         rep.fail('Status is %s — only Generated prompts are dispatched (resume an Applied one)' % status)
     branch = (header_field(text, 'Branch') or '').split()[:1]
     branch = branch[0] if branch else ''
@@ -145,6 +229,9 @@ def check_prompt(path, hub, service, repo, no_spec):
                  % ', '.join('`%s`' % h for h in hits[:6]))
     else:
         rep.ok('no spec-hub paths in the body')
+
+    # -- design reference (needs no spec)
+    check_design(rep, text, path, hub, service)
 
     if no_spec:
         return rep

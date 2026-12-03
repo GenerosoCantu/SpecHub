@@ -17,7 +17,7 @@ A one-page view of `WORKFLOW.md` for people: which step, which session, which mo
 | # | Step | How to start it | Session | Model |
 |---|---|---|---|---|
 | 0 | **Bootstrap** the hub from the repos | `scripts/bootstrap.sh init`, then the `bootstrap-specs` skill | **New.** Forks one `spec-writer` per service. End the session when the files are on disk. Clone the hub next to the service repos, or set `REPOS_ROOT` in the gitignored `spechub.local.conf`. | Standard (`sonnet`) |
-| 1 | **Design** the feature → `Features/FEATURE-{name}.md` (a bug in closed work → `Features/BUG-{name}.md`, see [Bugs](#bugs)) | Ask in plain language (no skill). The session first posts `scripts/lock.sh intend {name} <services>` — a notice, blocks nobody, warns you if someone is designing or holding the same area — then designs. Use `Explore` subagents to read the code. | **New.** It must not carry context from another feature. End the session when the file is written. | Advanced (`opus`) |
+| 1 | **Design** the feature → `Features/FEATURE-{name}.md` (a bug in closed work → `Features/BUG-{name}.md`, see [Bugs](#bugs)) | Ask in plain language (no skill). The session first posts `scripts/lock.sh intend {name} <services>` — a notice, blocks nobody, warns you if someone is designing or holding the same area — then designs. Use `Explore` subagents to read the code. A look approved on a Claude Design canvas is imported when you call it final (`import-design` skill — nothing to export by hand). | **New.** It must not carry context from another feature. End the session when the file is written. | Advanced (`opus`) |
 | 2 | **Cascade, Prompt & Dispatch**: spec edits + `STATUS.md` row (2a), `Prompts/PROMPT-*.md` (2b), then the gate + dispatch (2c) | `implement-feature` skill; it forks `dispatch-prompts` itself for 2c (`scripts/dispatch.sh check`, `run --all --wait`) | **New.** One pass does all three; 2c runs forked into `hub-ops` (pinned to `claude-sonnet-5-5`). End the session when the dispatch report is in. | Standard (`sonnet`) |
 | 2′ | *Implementation* (headless, one per prompt) | Started by the dispatcher in 2c | Its own headless session per prompt, each in a worktree | The tier in the prompt header (`Recommended model:`) |
 | 3 | **Verify & Fix** each prompt, in implementation order | Test by hand against the services running from the worktrees. Accepted → name it in the Step 4 request. Rejected → `dispatch-prompts` skill: `scripts/dispatch.sh verify <prompt> --fail "<reason>"` + `resume` | Human; a rejection's fix is a **new** session forked into `hub-ops` | — (fix: the tier in the prompt header) |
@@ -37,10 +37,12 @@ A one-page view of `WORKFLOW.md` for people: which step, which session, which mo
 | **Design change** found after Step 2, while a prompt is `Applied` | **New** Step 1 session to update the feature file, then a **new** Step 2 session to re-cascade, regenerate and dispatch | Advanced, then Standard | The feature file is upstream. Fix it there and let the cascade carry the change. The old branch is abandoned (`dispatch.sh clean`). |
 | **"Polish the prompt"** | — (don't) | — | See the note below. |
 | **Fix a bug** in a dispatched implementation (prompt still `Applied`, not merged) | **Resume that prompt's session:** `scripts/dispatch.sh resume <prompt> "<fix>"` | The tier in the prompt header | Never start a new run. The session still has the implementation in context. Already merged and closed? Write a `BUG-` file instead (see [Bugs](#bugs)). |
+| **The look does not match the approved design** (prompt still `Applied`, feature has a `Design:` line) | Step 3 session, `dispatch-prompts` skill: one `resume` with everything you saw, naming the board, then `scripts/dispatch.sh review <prompt> --wait` | The tier in the prompt header | The boards are already in the worktree (`.design/`) and a design review already ran in 2c; this one finds what else differs after your fix, so the next look is the last. A design you *changed* on the canvas is different: say so in a Step 1 session (`import-design` re-imports it), then re-run Step 2. |
 | Interactive debugging of a dispatched prompt | Resume inside the worktree: `claude --resume <session-id>` (the ID is in the run report) | The tier in the prompt header | |
 | Question about what was just built | Resume the prompt's session | The tier in the prompt header | |
 | Revive a staled feature (`Features/Staled/`) | **New** session | Advanced (`opus`) | The session posts a new `scripts/lock.sh intend` first (staling released the row), checks the design against the current specs, then moves it back to `Features/`. |
 | Park (stale) a feature, or abandon a design | — (terminal) | — | Move the file to `Features/Staled/`, flip its `STATUS.md` row to ⏸, drop its `PENDING` markers, `scripts/lock.sh release {name}`. An abandoned design that never reached Step 2 only needs the `release`. |
+| Supersede a feature (another feature delivered or replaced it) | — (terminal) | — | Move the file to `Features/Superseded/` with a note naming the superseding `#NNN`, start its `STATUS.md` note with `Superseded by #NNN`, drop its `PENDING` markers, `scripts/lock.sh release {name}`. Never revived. |
 
 ### About polishing prompts
 
@@ -51,6 +53,23 @@ You're right: polishing a prompt is the wrong layer. A prompt is a **mechanical 
 - **Implementation problem** (the prompt is fine but the code is wrong) → `dispatch.sh resume`. The prompt is `Applied` by then and must not change.
 
 Regenerate a prompt only while its status is `Generated`.
+
+---
+
+## Programs: the staged runner
+
+A polished `PROGRAM-*.md` is built a **stage** at a time (one, several or all of its features) with no person inside the stage. `WORKFLOW.md` → Program runner has the rules.
+
+| You want to | Run (terminal, no session) | What happens |
+|---|---|---|
+| See where the program stands | `scripts/program.sh status PROGRAM-x` | The board: each feature's state, the current stage, the next command. |
+| Build a stage | `scripts/program.sh run PROGRAM-x 3 4 --dry-run`, then without `--dry-run` (or the `implement-program` skill from a chat) | Detached. Per feature, in order: design (decisions go to the program's Decisions log), cascade, build on `program/x`, agent check, merge into `program/x`, reconcile. Ends at a **checkpoint** (notification + `.dispatch/program/x/checkpoint.md`) or a hard stop. `dev` is not touched. |
+| Fix what you saw at the checkpoint | `scripts/program.sh feedback PROGRAM-x [3] "<notes>"` | Each note goes to the session that built that prompt; re-checked and merged again. Repeat as often as needed. |
+| Accept the stage | `scripts/program.sh approve PROGRAM-x 3 4` | Your verification: the prompts become `Verified`. Numbers are mandatory. |
+| Ship it | `scripts/program.sh promote PROGRAM-x` | `program/x` → `dev` (repos) and `main` (hub), pushed; close-out of every approved feature (review and commit it). Any time after approval — or keep building stages first. |
+| Throw it away | `scripts/program.sh discard PROGRAM-x [--delete] --reason "<why>"` (`--dry-run` first) | Un-promoted features → `Features/Staled/`, locks released, `STATUS.md` rows ⏸ (numbers kept). `dev` and the specs on `main` untouched. |
+
+**Before the first run:** the agent logins (dev-only users) go in the gitignored `spechub.local.conf` — `AGENT_LOGINS="AGENT_ADMIN AGENT_USER@web"` with `AGENT_ADMIN_EMAIL` / `AGENT_ADMIN_PASSWORD` etc., and optionally `AGENT_TEST_SCOPE` (the test account / tenant). Prompt states in a staged run: `Generated → Applied → Agent-verified → Verified` — `Agent-verified` is an agent's check, `Verified` is still only yours.
 
 ---
 

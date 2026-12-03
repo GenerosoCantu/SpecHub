@@ -52,8 +52,18 @@ ROOT="${REPOS_ROOT:-$WORKSPACE/..}"
 case "$ROOT" in /*) ;; *) ROOT="$(cd "$WORKSPACE/$ROOT" && pwd)" || { echo "REPOS_ROOT not found: $WORKSPACE/$REPOS_ROOT" >&2; exit 1; } ;; esac
 PORT_OFFSET="${PORT_OFFSET:-0}"
 case "$PORT_OFFSET" in ''|*[!0-9]*) echo "PORT_OFFSET must be a non-negative integer (got '$PORT_OFFSET')" >&2; exit 1 ;; esac
-RUN_DIR="$WORKSPACE/.run"
-LOG_DIR="$WORKSPACE/.logs"
+# One process table per instance: run from a hub worktree (the staged program runner's
+# <hub>-worktrees/program-<name>), the pids and logs are still the main checkout's, so every copy of this
+# script sees — and stops — the same processes. HUB_COORD_DIR overrides the lookup.
+coord_dir() {
+  [ -n "${HUB_COORD_DIR:-}" ] && { (cd "$HUB_COORD_DIR" && pwd); return; }
+  local common; common="$(cd "$WORKSPACE" && git rev-parse --git-common-dir 2>/dev/null)" || { echo "$WORKSPACE"; return; }
+  case "$common" in /*) ;; *) common="$WORKSPACE/$common" ;; esac
+  case "$(basename "$common")" in .git) (cd "$(dirname "$common")" && pwd) ;; *) echo "$WORKSPACE" ;; esac
+}
+COORD_DIR="$(coord_dir)"
+RUN_DIR="$COORD_DIR/.run"
+LOG_DIR="$COORD_DIR/.logs"
 # Set by --worktree/-w or STACK_WORKTREE. Empty = use the main checkouts.
 WORKTREE="${STACK_WORKTREE:-}"
 mkdir -p "$RUN_DIR" "$LOG_DIR"
