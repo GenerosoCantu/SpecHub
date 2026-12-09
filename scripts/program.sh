@@ -22,6 +22,8 @@
 #                                                         numbers mandatory
 #   scripts/program.sh promote  <program> [--no-push]     merge the program branch into the base branch (repos) and the
 #                                                         hub's main, close out every approved feature, merge back
+#                                                         (the last promote — every feature closed — also archives the
+#                                                         program and removes its worktrees and branches, local and origin)
 #   scripts/program.sh discard  <program> [--delete] [--reason "<why>"] [--dry-run]
 #                                                         throw away the un-promoted features: parked as Staled, locks
 #                                                         released; branches kept as a record unless --delete
@@ -1534,6 +1536,46 @@ promote_repo() {
   log "✔ $name: $PBRANCH merged into $REPO_BASE @ $sha$( [ "$PUSH" = 1 ] && echo ', pushed')"
 }
 
+# keep_program_ledger — the ledger lines the program's hub sessions wrote on the program branch (committed or
+# not) are appended to main's ledger, so removing the hub worktree never loses one.
+keep_program_ledger() {
+  [ -f "$HUB_WT/metrics/ledger.jsonl" ] || return 0
+  hub_python - "$HUB_WT/metrics/ledger.jsonl" "$HUB_DIR/metrics/ledger.jsonl" <<'PY' || true
+import sys
+src, dst = sys.argv[1], sys.argv[2]
+have = set(open(dst, encoding='utf-8').read().splitlines()) if __import__('os').path.exists(dst) else set()
+new = [l for l in open(src, encoding='utf-8').read().splitlines() if l.strip() and l not in have]
+if new:
+    with open(dst, 'a', encoding='utf-8') as fh:
+        fh.write('\n'.join(new) + '\n')
+PY
+}
+
+# teardown_program <repos> — the program is finished (every feature closed or parked): remove the program
+# worktrees of the repos and the hub and delete program/<name> locally and on origin. A branch that is not
+# wholly in its base branch is kept (worktree too) with a warning — nothing unmerged is ever deleted. With
+# --no-push the origin branches are kept: the base branches were not pushed, so they would be the only copy.
+teardown_program() {
+  local r pwt base kept=""
+  for r in $1 "$HUB_DIR"; do
+    if [ "$r" = "$HUB_DIR" ]; then pwt="$HUB_WT"; base="$HUB_BASE"; keep_program_ledger
+    else pwt="$(dirname "$r")/$(basename "$r")-worktrees/program-$SLUG"; base="$REPO_BASE"; fi
+    git -C "$r" show-ref --verify --quiet "refs/heads/$PBRANCH" || { git -C "$r" worktree prune 2>/dev/null || true; continue; }
+    if ! git -C "$r" merge-base --is-ancestor "$PBRANCH" "$base"; then
+      kept="$kept $(basename "$r")"; log "WARNING: $(basename "$r"): $PBRANCH has commits not in $base — worktree and branch kept"; continue
+    fi
+    [ -d "$pwt" ] && { git -C "$r" worktree remove --force "$pwt" 2>/dev/null || log "WARNING: could not remove $pwt"; }
+    git -C "$r" worktree prune 2>/dev/null || true
+    rmdir "$(dirname "$pwt")" 2>/dev/null || true   # the <repo>-worktrees/ folder, when this was its last worktree
+    git -C "$r" branch -D "$PBRANCH" >/dev/null 2>&1 || true
+    if [ "$PUSH" = 1 ]; then
+      git -C "$r" push --quiet origin --delete "$PBRANCH" 2>/dev/null || log "WARNING: $(basename "$r"): could not delete origin/$PBRANCH"
+    fi
+    log "✔ $(basename "$r"): $PBRANCH worktree removed, branch deleted$( [ "$PUSH" = 1 ] && echo ' (local and origin)' || echo ' (local; origin kept: --no-push)')"
+  done
+  [ -z "$kept" ] || log "program branch kept in:$kept — merge it into the base by hand, then delete it"
+}
+
 cmd_promote() {
   local a dry=0
   PUSH_FAILED=""
@@ -1554,6 +1596,7 @@ cmd_promote() {
     printf 'DRY RUN — promote %s: features%s\n' "$PROGRAM" "$approved"
     for r in $repos; do printf '  %s: merge %s → %s%s, then back\n' "$(basename "$r")" "$PBRANCH" "$REPO_BASE" "$( [ "$PUSH" = 1 ] && echo ' + push')"; done
     printf '  hub: merge %s → %s + push, then the close-out of each approved feature (close-loop, program mode)\n' "$PBRANCH" "$HUB_BASE"
+    printf '  when every feature is then closed: archive the program, remove the %s worktrees and delete the branch%s\n' "$PBRANCH" "$( [ "$PUSH" = 1 ] && echo ' (local and origin)' || echo ' (local only)')"
     return 0
   fi
   hub_main_check
@@ -1596,6 +1639,8 @@ EOF
   refresh_derived
   if ! printf '%s\n' "$PLAN" | awk -F'|' '$6!="closed" && $6!="parked"{f=1} END{exit !f}'; then
     cmd_archive "$PROGRAM" || log "WARNING: could not archive $PROGRAM — run scripts/program.sh archive $PROGRAM"
+    # 5. The program is finished: its branches and worktrees go (a later stage would have needed them).
+    teardown_program "$repos"
   fi
   printf '\n'; [ -f "$PROGRAM_FILE" ] && cmd_status
   printf '\nPromoted:%s. The close-out is in the working tree of the hub: review and commit it (spec, STATUS.md, LOCKS.md, archive).\n' "$approved"
@@ -1634,18 +1679,7 @@ cmd_discard() {
   # Services off the worktrees before they go.
   # shellcheck disable=SC2046
   "$STACK" restart $(program_services) >&2 || true
-  # The ledger lines the program's hub sessions wrote on the program branch are kept on main.
-  if [ -f "$HUB_WT/metrics/ledger.jsonl" ]; then
-    hub_python - "$HUB_WT/metrics/ledger.jsonl" "$HUB_DIR/metrics/ledger.jsonl" <<'PY' || true
-import sys
-src, dst = sys.argv[1], sys.argv[2]
-have = set(open(dst, encoding='utf-8').read().splitlines()) if __import__('os').path.exists(dst) else set()
-new = [l for l in open(src, encoding='utf-8').read().splitlines() if l.strip() and l not in have]
-if new:
-    with open(dst, 'a', encoding='utf-8') as fh:
-        fh.write('\n'.join(new) + '\n')
-PY
-  fi
+  keep_program_ledger
   local f src dst
   for n in $feats; do
     name="$(field "$(row_of "$n")" 2)"

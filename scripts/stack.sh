@@ -16,11 +16,13 @@
 #   ./scripts/stack.sh repos                    # name|dir|kind|git-root|path-in-repo|git-root-under-REPOS_ROOT for every service
 #   ./scripts/stack.sh root                     # the resolved REPOS_ROOT
 #
-#   -w, --worktree <branch>   run code services from their git worktree for
+#   -w, --worktree <branch>   run services from their git worktree for
 #                             <branch> instead of the main checkout, e.g.
 #                               ./scripts/stack.sh start -w feature/site-texts
 #                             A service with no worktree for that branch falls
-#                             back to its main checkout. Static servers never move.
+#                             back to its main checkout. A static server whose
+#                             dir is inside a repo follows that repo's worktree
+#                             (so it serves what the worktree's service writes).
 #                             Same as STACK_WORKTREE=feature/site-texts.
 #
 # The service table lives in spechub.conf (name|dir|start|port|label|group|install). A service `dir`
@@ -127,10 +129,12 @@ svc_worktree_dir() {
 }
 # The directory a service actually runs from. Falls back to the main checkout
 # when no worktree exists for that branch, so a partial feature still starts.
-# Static servers point at data dirs, not repo roots, and never move.
+# Static servers follow too: their dir (e.g. a service's uploads/ or data/ folder) is where
+# the repo's code service writes files, and a service running from a worktree writes into the
+# worktree's copy. A static dir outside any git repo has no worktree path and stays put.
 svc_dir() {
   local wt
-  if [ -n "$WORKTREE" ] && [ "$(svc_kind "$1")" = code ]; then
+  if [ -n "$WORKTREE" ]; then
     wt="$(svc_worktree_dir "$1")"
     if [ -d "$wt" ]; then echo "$wt"; return; fi
   fi
@@ -203,7 +207,6 @@ worktree_banner() {
   [ -n "$WORKTREE" ] || return 0
   local n on="" off=""
   for n in $1; do
-    [ "$(svc_kind "$n")" = code ] || continue
     if on_worktree "$n"; then on="$on $n"; else off="$off $n"; fi
   done
   if [ -n "$on" ]; then

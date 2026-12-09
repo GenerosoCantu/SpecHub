@@ -92,7 +92,10 @@
 #   DISPATCH_WORKTREE_ROOT     where worktrees go (default: <repo-parent>/<repo-name>-worktrees)
 #   DISPATCH_DEPS              link | install | none — how a fresh worktree gets its dependencies (default: link:
 #                              symlink WORKTREE_LINK_DIRS from the main checkout; install: run the service's
-#                              install command from spechub.conf inside the worktree)
+#                              install command from spechub.conf inside the worktree). In link mode, a branch that
+#                              changes a dependency manifest/lockfile gets the service's own install instead of the
+#                              links — checked at worktree setup and before the service is served from it; the
+#                              session is told to drop the links itself before installing
 #   DISPATCH_COPY_FILES        gitignored files copied into a fresh worktree (default: WORKTREE_COPY_FILES)
 #   DISPATCH_TRUST             1 | 0 — claude only: pre-register each worktree as trusted in ~/.claude.json (default: 1);
 #                              without it the headless session dies on the trust dialog
@@ -356,6 +359,34 @@ exclude_in_worktree() {  # exclude_in_worktree <worktree> <path relative to it>
   grep -qxF "/$2" "$ex" 2>/dev/null || printf '/%s\n' "$2" >> "$ex"
 }
 
+# own_deps_if_changed <repo> <branch> <worktree> [<service>] — link mode only: when the worktree's branch changes a
+# dependency manifest or lockfile (committed since it left the base, or uncommitted), a linked dependency dir
+# would run the branch's code on the main checkout's packages, and an install through the link would rewrite
+# the main checkout's. Replace the service's links with the service's own install (spechub.conf). A root-level
+# manifest counts for every service of the repo, as in install_changed_deps. No-op when nothing is linked.
+own_deps_if_changed() {
+  [ "$DEPS_MODE" = "link" ] || return 0
+  local repo="$1" branch="$2" wt="$3" svc="${4:-}" sub base changed d linked=""
+  [ -d "$wt" ] || return 0
+  sub="$(service_subpath "$svc")"
+  for d in $LINK_DIRS; do
+    [ -L "$wt/$d" ] && linked="$linked $d"
+    [ -n "$sub" ] && [ -L "$wt/$sub/$d" ] && linked="$linked $sub/$d"
+  done
+  [ -n "$linked" ] || return 0
+  base="$(git -C "$wt" merge-base HEAD "$BASE_BRANCH" 2>/dev/null)" || return 0
+  changed="$( { git -C "$wt" diff --name-only "$base" HEAD; git -C "$wt" status --porcelain | cut -c4-; } 2>/dev/null \
+    | grep -E "(^|/)($DEP_MANIFESTS)\$" || true)"
+  [ -n "$changed" ] || return 0
+  if [ -n "$sub" ]; then
+    printf '%s\n' "$changed" | awk -v s="$sub/" 'index($0,s)==1 || index($0,"/")==0 {f=1} END{exit !f}' || return 0
+  fi
+  [ -n "$svc" ] || { log "WARNING: $wt changes a dependency manifest but names no spechub.conf service — replace the linked$linked with an install by hand"; return 0; }
+  for d in $linked; do rm -f "$wt/$d"; exclude_in_worktree "$wt" "$d"; done
+  log "Dependency manifest changed on $branch — installing $svc in its worktree (was linked:$linked)"
+  "$STACK" install "$svc" -w "$branch" >&2 || log "WARNING: install failed in $wt — run: $STACK install $svc -w $branch"
+}
+
 setup_worktree() {  # setup_worktree <repo> <branch> <worktree> [<service>]
   local repo="$1" branch="$2" wt="$3"
   if [ -d "$wt" ]; then
@@ -395,7 +426,9 @@ setup_worktree() {  # setup_worktree <repo> <branch> <worktree> [<service>]
         if [ -d "$repo/$d" ] && [ ! -e "$wt/$d" ]; then ln -s "$repo/$d" "$wt/$d"; exclude_in_worktree "$wt" "$d"; fi
         # monorepo: the service's own dependency dir (npm/yarn hoist partially, pnpm not at all)
         if [ -n "$sub" ] && [ -d "$repo/$sub/$d" ] && [ ! -e "$wt/$sub/$d" ]; then ln -s "$repo/$sub/$d" "$wt/$sub/$d"; exclude_in_worktree "$wt" "$sub/$d"; fi
-      done ;;
+      done
+      # a reused worktree, or a branch that already exists, may have changed its manifests
+      own_deps_if_changed "$repo" "$branch" "$wt" "${4:-}" ;;
     install)
       local svc="${4:-}"
       if [ -n "$svc" ]; then log "Installing dependencies in $wt"; "$STACK" install "$svc" -w "$branch" >&2 || log "WARNING: install failed in $wt"
@@ -490,6 +523,59 @@ service_cwd() {  # service_cwd <service> — working directory of the running se
   lsof -a -p "$pid" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p' | head -1
 }
 
+# stop_worktree_leftovers <worktree> — stop every process listening on a port whose command line runs from
+# <worktree> and that is not (a descendant of) a service the hub tracks: a dev or preview server a headless
+# session started and never stopped. Left running, it holds the port or Vite's per-project lock and the
+# restart that follows fails. One log line per process stopped.
+stop_worktree_leftovers() {
+  local wt="$1" name pid protect="" out
+  [ -n "$wt" ] && [ -d "$wt" ] || return 0
+  while IFS='|' read -r name _; do
+    pid="$("$STACK" is-running "$name" 2>/dev/null)" || continue
+    [ -n "$pid" ] || continue
+    if [ -r "/proc/$pid/winpid" ]; then pid="$(cat "/proc/$pid/winpid")"; fi
+    protect="$protect $pid"
+  done < <("$STACK" repos)
+  if command -v powershell.exe >/dev/null 2>&1 && command -v cygpath >/dev/null 2>&1; then
+    out="$(LEFTOVER_WT="$(cygpath -w "$wt")" LEFTOVER_PROTECT="$protect" powershell.exe -NoProfile -NonInteractive -Command '
+      $wt = $env:LEFTOVER_WT.TrimEnd("\").ToLower() + "\"
+      $prot = @($env:LEFTOVER_PROTECT -split " " | Where-Object { $_ } | ForEach-Object { [int]$_ })
+      $procs = @(Get-CimInstance Win32_Process)
+      $parent = @{}; foreach ($p in $procs) { $parent[[int]$p.ProcessId] = [int]$p.ParentProcessId }
+      $listen = @(Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess -Unique)
+      foreach ($p in $procs) {
+        $id = [int]$p.ProcessId
+        if ($listen -notcontains $id -or -not $p.CommandLine) { continue }
+        if (-not $p.CommandLine.Replace("/", "\").ToLower().Contains($wt)) { continue }
+        $a = $id; $owned = $false
+        for ($i = 0; $i -lt 64 -and $a -gt 0; $i++) { if ($prot -contains $a) { $owned = $true; break }; $a = $parent[$a] }
+        if ($owned) { continue }
+        try { Stop-Process -Id $id -Force -ErrorAction Stop; "{0}`t{1}" -f $id, $p.CommandLine.Trim() } catch {}
+      }' 2>/dev/null | tr -d '\r')"
+  else
+    local listening="" cand a i owned
+    if command -v lsof >/dev/null 2>&1; then listening="$(lsof -nP -iTCP -sTCP:LISTEN -t 2>/dev/null | sort -u)"
+    elif command -v ss >/dev/null 2>&1; then listening="$(ss -ltnpH 2>/dev/null | grep -o 'pid=[0-9]*' | cut -d= -f2 | sort -u)"
+    else log "WARNING: neither lsof nor ss found — leftover processes in $wt were not checked"; return 0; fi
+    out=""
+    for cand in $listening; do
+      ps -o args= -p "$cand" 2>/dev/null | grep -qF -- "$wt/" || continue
+      a="$cand"; owned=0
+      for i in $(seq 1 64); do
+        case " $protect " in *" $a "*) owned=1; break ;; esac
+        a="$(ps -o ppid= -p "$a" 2>/dev/null | tr -d ' ')"; [ -n "$a" ] && [ "$a" -gt 1 ] || break
+      done
+      [ "$owned" = 1 ] && continue
+      kill -TERM "$cand" 2>/dev/null && out="$out$cand	$(ps -o args= -p "$cand" 2>/dev/null)
+"
+    done
+  fi
+  while IFS="$(printf '\t')" read -r pid name; do
+    [ -n "$pid" ] && log "Stopped leftover pid $pid ($(printf '%s' "$name" | cut -c1-120)) from $(basename "$wt")"
+  done <<< "$out"
+  return 0
+}
+
 # serve_pairs "<service>|<branch>" ... — restart each affected service from its worktree; with
 # SERVE=stack also bring up everything else (already-running services are left alone).
 serve_pairs() {
@@ -511,8 +597,35 @@ serve_pairs() {
   for pair in "$@"; do
     svc="${pair%%|*}"
     [ -n "$svc" ] || { log "WARNING: a prompt names no spechub.conf service (add a 'Service:' header line) — restart its service by hand"; continue; }
+    # a session that changed a manifest must not be served on the main checkout's packages
+    local wroot; wroot="$("$STACK" repos | awk -F'|' -v n="$svc" '$1==n {print $4}')"
+    [ -n "$wroot" ] && own_deps_if_changed "$wroot" "${pair#*|}" "$(worktree_path "$wroot" "${pair#*|}")" "$svc"
+    if [ -n "$wroot" ]; then
+      # Stop what the hub itself runs from this repo first (the service, and the static servers below that
+      # follow it), so whatever still listens from the worktree afterwards can only be a session's leftover.
+      local lsname lskind lsroot
+      "$STACK" stop "$svc" >/dev/null 2>&1 || true
+      while IFS='|' read -r lsname _ lskind lsroot _; do
+        [ "$lskind" = static ] && [ "$lsroot" = "$wroot" ] || continue
+        case " $affected " in *" $lsname "*) continue ;; esac
+        "$STACK" stop "$lsname" >/dev/null 2>&1 || true
+      done < <("$STACK" repos)
+      stop_worktree_leftovers "$(worktree_path "$wroot" "${pair#*|}")"
+    fi
     log "Restarting $svc from worktree ${pair#*|}"
     "$STACK" restart "$svc" -w "${pair#*|}" >&2 || log "WARNING: could not restart $svc"
+    # Static servers inside the same repo (uploaded files, published data) follow it: the service now
+    # writes into the worktree's copy of their folder.
+    local groot sname skind sroot
+    groot="$("$STACK" repos | awk -F'|' -v n="$svc" '$1==n {print $4}')"
+    [ -n "$groot" ] || continue
+    while IFS='|' read -r sname _ skind sroot _; do
+      [ "$skind" = static ] && [ "$sroot" = "$groot" ] || continue
+      case " $affected " in *" $sname "*) continue ;; esac
+      log "Restarting $sname from worktree ${pair#*|} (static, same repo as $svc)"
+      "$STACK" restart "$sname" -w "${pair#*|}" >&2 || log "WARNING: could not restart $sname"
+      affected="$affected $sname"
+    done < <("$STACK" repos)
   done
   [ -n "$affected" ] && log "Services on worktrees:$affected — 'scripts/stack.sh status' for the board, 'scripts/stack.sh logs' to follow."
   return 0
@@ -533,9 +646,15 @@ Rules:
 - Never switch branches, never modify files outside this directory, never push.
 - Read only the files the prompt names plus what you must touch; do not survey the repo.
 - Before finishing: build, run the tests, and lint/format ONLY the files you changed (run the repo's linter on those file paths) — never a repo-wide lint or format that rewrites untouched files. Fix what breaks.
+- Every process you start — a dev or preview server, a watcher, a test runner in watch mode — you stop before your final message, children included, even when a step failed. Start it in the background and note its PID. Never leave a process listening on a port: the hub restarts this service from this worktree after you finish, and a leftover dev server blocks that restart. Never stop a process you did not start; the services already running belong to the hub.
 - When done, stage and commit ALL work with a conventional commit message that references "$1". Leave the tree clean.
 - If anything in the prompt cannot be implemented as written, implement the rest and end your final message with a section titled "DEVIATIONS" listing each one and why. If there are none, end with "DEVIATIONS: none".
 EOF
+  if [ "$DEPS_MODE" = "link" ]; then
+    cat <<EOF
+- Dependency directories here ($LINK_DIRS) may be symlinks to the main checkout. Before you install, add, remove or upgrade a dependency, delete each such symlink in this directory (\`rm <dir>\` — the link only, never with -r) and run a full install, so the tests run on this branch's packages and nothing is written into the main checkout.
+EOF
+  fi
   if [ -n "${6:-}" ]; then design_preamble; fi
 }
 
@@ -1254,6 +1373,8 @@ Check, in this order, that the branch does what the implementation prompt below 
 5. LAST, once nothing else needs the running services: the tests, and lint of ONLY the files the branch changed, with the repo's own commands (the prompt's "Build, test, lint" section). Re-run them: do not trust the implementing session's report. Run the build only when it writes somewhere the running dev server does not read from — a Next.js \`next build\` writes the dev server's own output folder and breaks every page it serves: skip that build and use the type check / tests instead.
 
 A step that does not apply to this prompt (no API for a pure frontend prompt, no UI for a pure backend one, no project checks declared) is n/a. A step that applies and that you could not run — a command refused, a login that failed, a browser that would not start, a service that does not answer — is skipped, with the reason under NOT CHECKED. Never report a skipped step as passed: a check with a skipped step does not pass, whatever it found.
+
+Do not start the service's own dev server; check the one already running. Stop every helper process you start (a Playwright browser, a node script, a preview server) before your final message.
 
 Judge against the prompt: it is the contract. A difference the implementing session's DEVIATIONS already explain is not a finding unless it breaks a contract row. Do not report code style or naming the prompt does not fix.
 
