@@ -5,8 +5,9 @@
 #   scripts/metrics.sh session [--transcript P]  record the hook's hub session, then sync (SessionStart/SessionEnd hooks)
 #   scripts/metrics.sh sync [--reparse]          record every hub transcript the ledger lacks or has outgrown
 #                                                (--reparse: re-attribute every transcript still on disk)
-#   scripts/metrics.sh report [--days N] [--feature SLUG]
-#                                                sync, then terminal summary
+#   scripts/metrics.sh report [--days N] [--feature SLUG] [--section canvases]
+#                                                sync, then terminal summary (--section: one METRICS.md
+#                                                section, exactly as render writes it)
 #   scripts/metrics.sh render                    sync, then (re)write METRICS.md from the ledger
 #   scripts/metrics.sh backfill [--dry-run]      seed the ledger from Prompts/, .dispatch/runs/ and transcripts
 #   scripts/metrics.sh selftest                  prove the derived cost formula against every reported cost
@@ -19,6 +20,9 @@
 #                                                Claude Design canvas activity: reconstruct past imports from
 #                                                the design.json pins; record a canvas snapshot a session wrote
 #                                                from the artifact tool (activity only — no tokens)
+#   scripts/metrics.sh canvases --drop SLUG[,SLUG] [--note TEXT]
+#                                                a canvas that is not this project's: add it to
+#                                                metrics/canvases-excluded.txt and remove its snapshots
 #
 # The ledger is metrics/ledger.jsonl — append-only, committed, machine-read. METRICS.md is generated
 # from it. Neither is ever opened in a model session: both are written and read by this script.
@@ -43,5 +47,5 @@ export HUB_DIR
 case "${1:-}" in
   emit|session|sync|report|render|backfill|selftest|archive|prices|price|canvases)
     hub_python "$HUB_DIR/scripts/metrics.py" "$@" ;;
-  *) sed -n '2,31p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
+  *) sed -n '2,35p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
 esac
