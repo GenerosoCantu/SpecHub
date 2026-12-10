@@ -445,7 +445,8 @@ def cmd_emit(argv):
     if not argv:
         die('usage: metrics.sh emit <event> [flags]')
     event, f = argv[0], flags(argv[1:])
-    if event not in ('dispatch_run', 'dispatch_resume', 'dispatch_review', 'dispatch_check', 'verify', 'merge'):
+    if event not in ('dispatch_run', 'dispatch_resume', 'dispatch_review', 'dispatch_check', 'verify', 'merge',
+                     'design_import'):
         die('unknown event %r' % event)
 
     prompt_path = f.get('prompt', '')
@@ -499,6 +500,17 @@ def cmd_emit(argv):
                    'reason': f.get('reason') if res == 'fail' else None,
                    'attempt': 1 + sum(1 for e in prior
                                       if e.get('prompt') == prompt and e.get('event') == 'verify')})
+    elif event == 'design_import':
+        # A Claude Design canvas imported into its feature (design.sh import). The canvas is edited
+        # on claude.ai, whose token usage no tool can read: this is activity, never cost — no
+        # tokens, no cost_usd, so no dollar view ever counts it.
+        ev.update({'step': 1, 'prompt': None, 'service': None,
+                   'url': f.get('url') or None, 'title': f.get('title') or None,
+                   'version': f.get('version') or None,
+                   'canvas_updated': f.get('canvas_updated') or None,
+                   'boards': as_int(f.get('boards')), 'changed': as_int(f.get('changed')),
+                   'first': f.get('first') == '1',
+                   'board_set_changed': f.get('board_set_changed') == '1'})
     elif event == 'merge':
         firsts = [e['ts'] for e in prior
                   if e.get('prompt') == prompt and e.get('event') == 'dispatch_run' and e.get('ts')]
@@ -516,6 +528,90 @@ def cmd_emit(argv):
                    'pushed': f.get('pushed') in ('1', 'yes', 'true'),
                    'lead_time_ms': lead})
     append(ev)
+    return 0
+
+
+# --------------------------------------------------------------------------- design canvases
+CANVAS_URL_RE = re.compile(r'https://claude\.ai/artifact/[A-Za-z0-9_-]+')
+
+
+def design_pins():
+    """Every design.json pin on disk — in flight and archived — as (feature, manifest)."""
+    out = []
+    for p in sorted(glob.glob(os.path.join(HUB, 'Features', 'design', '*', 'design.json')) +
+                    glob.glob(os.path.join(HUB, 'Features', 'Implemented', '*', 'design', 'design.json'))):
+        try:
+            with open(p, encoding='utf-8') as fh:
+                m = json.load(fh)
+        except (OSError, ValueError):
+            continue
+        if m.get('feature'):
+            out.append((m['feature'], m))
+    return out
+
+
+def canvas_features():
+    """canvas url -> features whose **Design:** line names it (in flight and archived)."""
+    out = collections.defaultdict(set)
+    files = (glob.glob(os.path.join(HUB, 'Features', '*.md')) +
+             glob.glob(os.path.join(HUB, 'Features', 'Implemented', '*', '*.md')))
+    for p in files:
+        base = os.path.basename(p)
+        m = re.match(r'^(?:FEATURE|BUG)-(.+)\.md$', base)
+        if not m:
+            continue
+        try:
+            with open(p, encoding='utf-8') as fh:
+                for line in fh:
+                    if line.startswith('**Design:**'):
+                        for u in CANVAS_URL_RE.findall(line):
+                            out[u].add(m.group(1))
+        except OSError:
+            continue
+    return out
+
+
+def cmd_canvases(argv):
+    """Record Claude Design canvas activity. Always: every import older than the tracking is
+    reconstructed from its design.json pin (once — keyed by feature and version). With --snapshot
+    FILE (a JSON list a session wrote from the artifact tool: slug, title, url, kind, created,
+    updated, version, boards): one design_canvas event per canvas whose version is not yet recorded."""
+    f = flags(argv)
+    evs = read_ledger()
+    new = []
+    have = {(e.get('feature'), e.get('version')) for e in evs if e.get('event') == 'design_import'}
+    for feature, m in design_pins():
+        if (feature, m.get('version')) in have:
+            continue
+        have.add((feature, m.get('version')))
+        new.append({'schema': SCHEMA, 'ts': (m.get('imported') or now_iso()[:10]) + 'T00:00:00Z',
+                    'event': 'design_import', 'feature': feature, 'prompt': None, 'service': None,
+                    'step': 1, 'url': m.get('url'), 'title': m.get('title'), 'version': m.get('version'),
+                    'canvas_updated': None, 'boards': len(m.get('boards') or []), 'changed': None,
+                    'first': None, 'board_set_changed': None, 'backfilled': True})
+    if f.get('snapshot'):
+        try:
+            with open(f['snapshot'], encoding='utf-8') as fh:
+                snap = json.load(fh)
+        except (OSError, ValueError) as e:
+            die('cannot read the snapshot: %s' % e)
+        links = canvas_features()
+        seen = {(e.get('slug'), e.get('version')) for e in evs if e.get('event') == 'design_canvas'}
+        for c in snap:
+            if not c.get('slug') or (c['slug'], c.get('version')) in seen:
+                continue
+            new.append({'schema': SCHEMA, 'ts': now_iso(), 'event': 'design_canvas', 'step': 1,
+                        'feature': None, 'prompt': None, 'service': None,
+                        'slug': c['slug'], 'url': c.get('url'), 'title': c.get('title'),
+                        'kind': c.get('kind'), 'created': c.get('created'), 'updated': c.get('updated'),
+                        'version': c.get('version'), 'boards': as_int(c.get('boards')),
+                        'project_bytes': as_int(c.get('project_bytes')),
+                        'features': sorted(links.get(c.get('url') or '', ()))})
+    for ev in sorted(new, key=lambda e: e['ts']):
+        append(ev)
+    print('[metrics] canvases: %d past import(s) reconstructed, %d canvas snapshot(s) recorded'
+          % (sum(1 for e in new if e['event'] == 'design_import'),
+             sum(1 for e in new if e['event'] == 'design_canvas')))
     return 0
 
 
@@ -1137,6 +1233,8 @@ class Stats:
         self.verifies = [e for e in evs if e.get('event') == 'verify']
         self.merges = [e for e in evs if e.get('event') == 'merge']
         self.hub = [e for e in evs if e.get('event') == 'hub_session']
+        self.canvases = [e for e in evs if e.get('event') == 'design_import']
+        self.snapshots = [e for e in evs if e.get('event') == 'design_canvas']
         ts = [e['ts'] for e in evs if e.get('ts')]
         self.window = (min(ts)[:10], max(ts)[:10]) if ts else ('—', '—')
         self.features = sorted({e['feature'] for e in evs if e.get('feature')})
@@ -1207,6 +1305,58 @@ class Stats:
         t0 = datetime.datetime.strptime(ts[0][:19], f)
         t1 = datetime.datetime.strptime(mg[-1][:19], f)
         return mg[-1][:10], max(0.0, (t1 - t0).total_seconds() / 86400)
+
+    def canvas_activity(self):
+        """One row per Claude Design canvas, latest activity first: the newest `design_canvas`
+        snapshot of it (created, last edited, boards, linked features) joined with its
+        `design_import` events (features built from it, imports, versions). Activity only — the
+        canvas is edited on claude.ai and its token usage is not observable."""
+        def key(u):
+            return (u or '').rstrip('/').rsplit('/', 1)[-1] or None
+        by = {}
+        def row(k):
+            return by.setdefault(k, {
+                'title': None, 'url': None, 'kind': None, 'created': None, 'updated': None,
+                'boards': None, 'features': set(), 'imports': 0, 'versions': set(),
+                'set_changes': 0, 'first': None, 'last': None})
+        for e in sorted(self.canvases, key=lambda e: e.get('ts') or ''):
+            r = row(key(e.get('url')) or 'feature:' + (e.get('feature') or '?'))
+            r['imports'] += 1
+            r['title'] = r['title'] or e.get('title')
+            r['url'] = r['url'] or e.get('url')
+            if e.get('feature'):
+                r['features'].add(e['feature'])
+            if e.get('version'):
+                r['versions'].add(e['version'])
+            if e.get('boards') is not None:
+                r['boards'] = e['boards']
+            r['set_changes'] += 1 if e.get('board_set_changed') else 0
+            r['first'] = r['first'] or (e.get('ts') or '')[:10] or None
+            r['last'] = (e.get('ts') or '')[:10] or r['last']
+            if e.get('canvas_updated') and (r['updated'] or '') < e['canvas_updated']:
+                r['updated'] = e['canvas_updated']
+        for e in sorted(self.snapshots, key=lambda e: e.get('ts') or ''):
+            r = row(key(e.get('url')) or e.get('slug'))
+            r['title'] = e.get('title') or r['title']
+            r['url'] = e.get('url') or r['url']
+            r['kind'] = e.get('kind') or r['kind']
+            r['created'] = e.get('created') or r['created']
+            if e.get('boards') is not None:
+                r['boards'] = e['boards']
+            if e.get('updated') and (r['updated'] or '') < e['updated']:
+                r['updated'] = e['updated']
+            r['features'].update(e.get('features') or [])
+        for r in by.values():
+            r['span'] = None
+            if r['created'] and r['updated']:
+                try:
+                    t0 = datetime.datetime.strptime(r['created'][:19], '%Y-%m-%dT%H:%M:%S')
+                    t1 = datetime.datetime.strptime(r['updated'][:19], '%Y-%m-%dT%H:%M:%S')
+                    r['span'] = max(0.0, (t1 - t0).total_seconds() / 86400)
+                except ValueError:
+                    pass
+        return sorted(by.items(), key=lambda kv: max(kv[1]['last'] or '', (kv[1]['updated'] or '')[:10]),
+                      reverse=True)
 
     def totals(self):
         h = sum(e['cost_usd'] for e in self.hub if e.get('cost_usd') is not None)
@@ -1519,6 +1669,18 @@ def cmd_report(argv):
             print('  %-28s %-10s %5d  %-40s %-10s %5s  %s'
                   % ('%s %s' % (s if s is not None else '?', name), pol,
                      r['n'], actual[:40], off if off else '0', r['runs'] or '—', runm[:40]))
+
+    ca = st.canvas_activity()
+    if ca:
+        print('\nDESIGN CANVASES (claude.ai — activity only; canvas tokens are not observable)')
+        print('  %-36s %-10s %-10s %6s %6s %7s  %s'
+              % ('canvas', 'created', 'edited', 'days', 'boards', 'imports', 'features built from it'))
+        for _k, r in ca[:15]:
+            print('  %-36s %-10s %-10s %6s %6s %7d  %s'
+                  % ((r['title'] or '—')[:36], (r['created'] or '—')[:10], (r['updated'] or '—')[:10],
+                     '%.1f' % r['span'] if r['span'] is not None else '—',
+                     r['boards'] if r['boards'] is not None else '—', r['imports'],
+                     ', '.join(sorted(r['features'])) or '—'))
 
     fp = st.failure_patterns()
     if fp:
@@ -1907,6 +2069,35 @@ def cmd_render(argv):
           'side. Treat this row as meaningless until it has rejections in it.')
         A('')
 
+    ca = st.canvas_activity()
+    if ca:
+        A('## Design canvases (claude.ai)')
+        A('')
+        A('> Activity only. The canvases are edited on claude.ai, and no tool can read the token usage '
+          'of those sessions, so they are in no dollar or token figure above; the hub side of design '
+          '(writing the feature file, importing the canvas) is in Step 1. *Created* and *last edited* '
+          'come from the newest canvas snapshot (`scripts/metrics.sh canvases`), *days* is the span '
+          'between them, *imports* counts `scripts/design.sh import` runs (reconstructed from the '
+          'archived `design.json` pins for imports older than the tracking), and *features* are the '
+          'features whose Design line names the canvas.')
+        A('')
+        A('| Canvas | Kind | Created | Last edited | Days | Boards | Imports | Versions imported | Features built from it |')
+        A('|---|---|---|---|---:|---:|---:|---:|---|')
+        for _k, r in ca:
+            canvas = r['title'] or '—'
+            if r['url']:
+                canvas = '[%s](%s)' % (canvas, r['url'])
+            feats = []
+            for fe in sorted(r['features']):
+                n = num_for(fe, numbers)
+                feats.append('#%s %s' % (n, fe) if n is not None else fe)
+            A('| %s | %s | %s | %s | %s | %s | %d | %d | %s |'
+              % (canvas, r['kind'] or '—', (r['created'] or '—')[:10], (r['updated'] or '—')[:10],
+                 '%.1f' % r['span'] if r['span'] is not None else '—',
+                 r['boards'] if r['boards'] is not None else '—', r['imports'], len(r['versions']),
+                 ', '.join(feats) or '—'))
+        A('')
+
     fp = st.failure_patterns()
     if fp:
         A('## Failure patterns')
@@ -2050,7 +2241,8 @@ def main():
     cmd, argv = sys.argv[1], sys.argv[2:]
     table = {'emit': cmd_emit, 'session': cmd_session, 'sync': cmd_sync, 'report': cmd_report,
              'render': cmd_render, 'backfill': cmd_backfill, 'selftest': cmd_selftest,
-             'archive': cmd_archive, 'prices': cmd_prices, 'price': cmd_price}
+             'archive': cmd_archive, 'prices': cmd_prices, 'price': cmd_price,
+             'canvases': cmd_canvases}
     fn = table.get(cmd)
     if not fn:
         die('unknown subcommand %r' % cmd)

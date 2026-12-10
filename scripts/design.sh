@@ -2,13 +2,15 @@
 # scripts/design.sh — design handoff: the approved Claude Design canvas of a feature, kept in the hub
 # and delivered to the implementing sessions (WORKFLOW.md → Design handoff).
 #
-#   scripts/design.sh import <feature> <dir> --url <canvas-url> --version <id>
+#   scripts/design.sh import <feature> <dir> --url <canvas-url> --version <id> [--updated <iso>]
 #                                      copy a downloaded canvas (the folder its project/ files were
 #                                      saved to) into Features/design/<feature>/ and pin it: writes
 #                                      design.json (link, version, date, one hash per file) and prints
 #                                      the board table the feature file's Design Map starts from.
 #                                      Importing again replaces the folder and says what changed;
-#                                      exit 3 when a board was added or removed (the map needs a decision)
+#                                      exit 3 when a board was added or removed (the map needs a decision).
+#                                      Records the canvas's activity in the metrics ledger (--updated:
+#                                      its last-edit time, UTC ISO, from the artifact listing)
 #   scripts/design.sh status <feature>   the pin and the board table
 #   scripts/design.sh check <feature>    folder untouched since the import, feature file pinned to it,
 #                                      every board mapped or declared not built, every mapped board in
@@ -31,5 +33,5 @@ export HUB_DIR
 case "${1:-}" in
   import|status|check|stage|archive|list)
     hub_python "$HUB_DIR/scripts/design.py" "$@" ;;
-  *) sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
+  *) sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
 esac

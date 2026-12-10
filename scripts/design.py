@@ -11,10 +11,13 @@ source instead of from a paraphrase.
 The download itself needs a session's artifact tool (the canvas is private to its owner); every
 step after it is mechanical and lives here:
 
-  import <feature> <dir> --url <u> --version <v>   copy a downloaded canvas (a folder holding canvas.json,
+  import <feature> <dir> --url <u> --version <v> [--updated <iso>]
+                                                   copy a downloaded canvas (a folder holding canvas.json,
                                                    or holding project/canvas.json) into Features/design/<feature>/,
                                                    write design.json, print the board table. Exit 3 when the
                                                    board SET changed since the previous import.
+                                                   Records a design_import event in the metrics ledger
+                                                   (--updated: the canvas's last-edit time, UTC ISO).
   status <feature>                                 the pin (url, version, date) and the board table
   check <feature>                                  folder intact, feature file pinned to it, every board mapped
                                                    or declared not built, every mapped board in a prompt
@@ -202,6 +205,7 @@ def cmd_import(a):
 
     print(summary(man))
     code = 0
+    added = removed = changed = []
     if old is None:
         print('change: first import')
     else:
@@ -227,9 +231,34 @@ def cmd_import(a):
         print('warning: no --url given — the pin has no canvas link')
     if not man['version']:
         print('warning: no --version given — a later change to the canvas cannot be detected')
+    record_import(man, a.updated, old is None, len(changed), bool(added or removed))
     print()
     print(board_table(man))
     return code
+
+
+def record_import(man, updated, first, changed, set_changed):
+    """Canvas activity for the metrics ledger. The canvas is edited on claude.ai, whose token usage
+    no tool can read, so each import records what is observable instead: which canvas, which
+    version, when it was last edited, how many boards. Never fails the import."""
+    if updated and not re.match(r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$', updated):
+        print('warning: --updated %r is not UTC ISO (YYYY-MM-DDTHH:MM:SSZ) — not recorded' % updated)
+        updated = ''
+    cmd = [os.path.join(HUB, 'scripts', 'metrics.sh'), 'emit', 'design_import',
+           '--feature', man['feature'], '--boards', str(len(man['boards'])),
+           '--changed', str(changed), '--first', '1' if first else '0',
+           '--board-set-changed', '1' if set_changed else '0']
+    for flag, val in (('--url', man.get('url')), ('--version', man.get('version')),
+                      ('--title', man.get('title')), ('--canvas-updated', updated)):
+        if val:
+            cmd += [flag, val]
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+        if r.returncode != 0:
+            print('warning: canvas activity not recorded in the metrics ledger: %s'
+                  % (r.stderr.strip().splitlines() or ['?'])[-1])
+    except (OSError, subprocess.SubprocessError) as e:
+        print('warning: canvas activity not recorded in the metrics ledger: %s' % e)
 
 
 # ---------------------------------------------------------------- status / list
@@ -429,6 +458,7 @@ def main(argv):
     sub = ap.add_subparsers(dest='cmd')
     p = sub.add_parser('import'); p.add_argument('feature'); p.add_argument('dir')
     p.add_argument('--url', default=''); p.add_argument('--version', default='')
+    p.add_argument('--updated', default='')
     p = sub.add_parser('status'); p.add_argument('feature')
     p = sub.add_parser('check'); p.add_argument('feature'); p.add_argument('--prompts', default='')
     p = sub.add_parser('stage'); p.add_argument('feature'); p.add_argument('dir')

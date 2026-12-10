@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # scripts/metrics.sh — WORKFLOW.md observability: one ledger, many views.
 #
-#   scripts/metrics.sh emit <event> [flags]      append one event (called by dispatch.sh, not by hand)
+#   scripts/metrics.sh emit <event> [flags]      append one event (called by dispatch.sh and design.sh, not by hand)
 #   scripts/metrics.sh session [--transcript P]  record the hook's hub session, then sync (SessionStart/SessionEnd hooks)
 #   scripts/metrics.sh sync [--reparse]          record every hub transcript the ledger lacks or has outgrown
 #                                                (--reparse: re-attribute every transcript still on disk)
@@ -15,6 +15,10 @@
 #                                                --hook: tell the session to add them, exit 0)
 #   scripts/metrics.sh price <model> <in> <out> [cread_mult]
 #                                                add/replace a metrics/prices.tsv row, verified today
+#   scripts/metrics.sh canvases [--snapshot FILE]
+#                                                Claude Design canvas activity: reconstruct past imports from
+#                                                the design.json pins; record a canvas snapshot a session wrote
+#                                                from the artifact tool (activity only — no tokens)
 #
 # The ledger is metrics/ledger.jsonl — append-only, committed, machine-read. METRICS.md is generated
 # from it. Neither is ever opened in a model session: both are written and read by this script.
@@ -37,7 +41,7 @@ export HUB_DIR
 . "$HUB_DIR/scripts/python.sh"
 
 case "${1:-}" in
-  emit|session|sync|report|render|backfill|selftest|archive|prices|price)
+  emit|session|sync|report|render|backfill|selftest|archive|prices|price|canvases)
     hub_python "$HUB_DIR/scripts/metrics.py" "$@" ;;
-  *) sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
+  *) sed -n '2,31p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
 esac
